@@ -1206,7 +1206,35 @@ static void triggerHaptic(int level) {
     [feedback impactOccurred];
 }
 
-// MARK: - Safe Method Swizzling
+// MARK: - Safe Method Swizzling (MSHookMessageEx / ElleKit PAC-safe when present, ObjC runtime fallback)
+typedef void (*CSBMSHookMessageExFn)(Class _class, SEL message, IMP hook, IMP *old);
+static CSBMSHookMessageExFn getCSBMSHookMessageEx(void) {
+    static CSBMSHookMessageExFn fn = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        fn = (CSBMSHookMessageExFn)dlsym(RTLD_DEFAULT, "MSHookMessageEx");
+        if (!fn) {
+            const char *paths[] = {
+                "/var/jb/usr/lib/libellekit.dylib",
+                "/var/jb/usr/lib/libsubstrate.dylib",
+                "/var/jb/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate",
+                "/usr/lib/libsubstrate.dylib",
+                "/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate",
+                NULL
+            };
+            for (int i = 0; paths[i]; i++) {
+                void *h = dlopen(paths[i], RTLD_LAZY | RTLD_NOLOAD);
+                if (!h) h = dlopen(paths[i], RTLD_LAZY);
+                if (h) {
+                    fn = (CSBMSHookMessageExFn)dlsym(h, "MSHookMessageEx");
+                    if (fn) break;
+                }
+            }
+        }
+    });
+    return fn;
+}
+
 static void SafeSwizzle(Class cls, SEL origSel, IMP newImp, IMP *origImp) {
     if (!cls) return;
     Method m = class_getInstanceMethod(cls, origSel);
@@ -1215,6 +1243,12 @@ static void SafeSwizzle(Class cls, SEL origSel, IMP newImp, IMP *origImp) {
     IMP currentImp = method_getImplementation(m);
     if (currentImp == newImp) {
         return; // Already swizzled, avoid infinite recursion
+    }
+
+    CSBMSHookMessageExFn hookFn = getCSBMSHookMessageEx();
+    if (hookFn) {
+        hookFn(cls, origSel, newImp, origImp);
+        return;
     }
 
     BOOL added = class_addMethod(cls, origSel, newImp, method_getTypeEncoding(m));
@@ -3915,6 +3949,16 @@ static void hooked_stbar_setForegroundColor(UIView *self, SEL _cmd, UIColor *col
     } @catch (__unused id e) {}
 }
 
+static void (*orig_stbar_updateWithData)(UIView *, SEL, id) = NULL;
+static void hooked_stbar_updateWithData(UIView *self, SEL _cmd, id data) {
+    if (orig_stbar_updateWithData) orig_stbar_updateWithData(self, _cmd, data);
+    updateLiveDataFromStatusBar(self, data);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        CompactStatusView *custom = objc_getAssociatedObject(self, kCSBViewKey);
+        if (custom) [custom updateStats];
+    });
+}
+
 static void (*orig_uibar_layoutSubviews)(UIView *, SEL) = NULL;
 static void hooked_uibar_layoutSubviews(UIView *self, SEL _cmd) {
     if (orig_uibar_layoutSubviews) orig_uibar_layoutSubviews(self, _cmd);
@@ -4110,9 +4154,6 @@ __attribute__((constructor)) static void initCompactStatusBarTweak(void) {
     class_replaceMethod([NSObject class], sel_registerName("respring:"), (IMP)doRespringFromPrefs, "v@:@");
 
     NSString *bundleID = [[NSBundle mainBundle] bundleIdentifier];
-    if ([bundleID isEqualToString:@"com.apple.Preferences"]) {
-        return;
-    }
 
     // Ensure SystemStatusUI (iOS 17 / iOS 18 / iPadOS 18 STUIStatusBar) is loaded before hooking
     dlopen("/System/Library/PrivateFrameworks/SystemStatusUI.framework/SystemStatusUI", RTLD_LAZY | RTLD_GLOBAL);
@@ -4265,6 +4306,9 @@ __attribute__((constructor)) static void initCompactStatusBarTweak(void) {
         SafeSwizzle(stBarClass, @selector(layoutSubviews), (IMP)hooked_stbar_layoutSubviews, (IMP *)&orig_stbar_layoutSubviews);
         if (class_getInstanceMethod(stBarClass, sel_registerName("setForegroundColor:"))) {
             SafeSwizzle(stBarClass, sel_registerName("setForegroundColor:"), (IMP)hooked_stbar_setForegroundColor, (IMP *)&orig_stbar_setForegroundColor);
+        }
+        if (class_getInstanceMethod(stBarClass, @selector(updateWithData:))) {
+            SafeSwizzle(stBarClass, @selector(updateWithData:), (IMP)hooked_stbar_updateWithData, (IMP *)&orig_stbar_updateWithData);
         }
     }
 

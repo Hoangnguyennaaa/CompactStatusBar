@@ -62,27 +62,25 @@ jobs:
         uses: softprops/action-gh-release@v2
         if: github.ref == 'refs/heads/main'
         with:
-          tag_name: v1.5.0
-          name: "CompactStatusBar v1.5.0 - Hỗ trợ iPadOS 18.6.2 & iPad Gen 9 (Dọc/Ngang)"
+          tag_name: v1.5.1
+          name: "CompactStatusBar v1.5.1 - Fix arm64e (iPad Gen 9 / A12+) & iPadOS 18.6.2"
           body: |
-            ### ⚡ CompactStatusBar v1.5.0 - Tối ưu iPadOS 18.6.2 & iPad Gen 9
+            ### ⚡ CompactStatusBar v1.5.1 - Fix hỗ trợ iPad Gen 9 (arm64e) & iPadOS 18.6.2
 
-            Phiên bản nâng cấp toàn diện cho **iPadOS 18.6.2** (tối ưu riêng cho **iPad Gen 9**) và iOS 15 – 18+, tham khảo kiến trúc `STUIStatusBar` & cụm trạng thái tinh gọn của **Solo / DuoBar**.
+            Bản vá lỗi quan trọng khắc phục tình trạng tweak không hiển thị trên **iPad Gen 9 (Chip A13 - arm64e)** và các thiết bị A12+ chạy iOS/iPadOS 15 – 18.6.2.
 
             ---
 
-            ### ✨ Điểm mới trong v1.5.0:
-            * 📱 **Hỗ trợ đầy đủ iPadOS 18 (`STUIStatusBar`):** Tương thích hoàn toàn với `SystemStatusUI.framework` (`STUIStatusBar`, `STUIStatusBarWifiSignalView`, `STUIStatusBarCellularSignalView`, `STStatusBarData.mainBatteryEntry`), không dùng API gây crash SpringBoard.
-            * 🔄 **Tối ưu Xoay Dọc & Xoay Ngang (iPad Gen 9):** Tự động lưu vị trí & kích thước độc lập giữa màn hình **Dọc (810×1080)** và **Ngang (1080×810)** cho cả Thanh trạng thái lẫn Control Center; hỗ trợ Split View / Slide Over và tự chống tràn mép màn hình khi xoay.
-            * 🎯 **Cụm neo Solo / Duo & Capsule thông minh:** Tự căn gọn vào cụm góc phải khi ẩn icon gốc, đồng thời thanh Capsule tự mở rộng sang trái để không bao giờ bị cắt chữ ở mép phải.
-            * 📶 **Tối ưu iPad Wi-Fi Only:** Không còn báo sai "No SIM" hoặc "SOS" trên iPad bản Wi-Fi; 4 chấm đáy tự động hiển thị cường độ sóng Wi-Fi trực quan.
-            * 🌗 **Kính mờ thích ứng (Adaptive Glass) & Popup HUD iPad:** Tự đổi nền kính mờ Sáng/Tối theo hình nền và tối ưu kích thước thẻ HUD trên màn hình iPad.
+            ### 🛠️ Nội dung sửa lỗi (v1.5.1):
+            * 🧩 **Biên dịch Universal Fat Binary (`arm64` + `arm64e`):** Bổ sung kiến trúc `arm64e` (PAC) bắt buộc để `SpringBoard` và các ứng dụng trên iPad Gen 9 (A13) và iPhone XS trở lên có thể nạp `.dylib`.
+            * 🔗 **Tích hợp `MSHookMessageEx` (ElleKit / Substrate):** Tự động ưu tiên hook qua `MSHookMessageEx` chuẩn `arm64e` PAC để tương thích an toàn khi dùng chung với **Solo** và các tweak khác trên iOS/iPadOS 18.
+            * 📱 **Hiển thị trực tiếp trong Cài đặt & `updateWithData:` trên `STUIStatusBar`:** Cho phép nhìn thấy thay đổi ngay lập tức trên thanh trạng thái khi đang chỉnh trong Settings.
 
             ---
 
             ### 📦 Tải về cài đặt:
-            * **`CompactStatusBar_rootless.deb`**: Mở cài đặt trực tiếp qua **Sileo**, **Zebra** hoặc **Filza**.
-            * **`CompactStatusBar.dylib`**: File thư viện rời (dành cho các công cụ inject dylib trên iPadOS 18).
+            * **`CompactStatusBar_rootless.deb`**: Cài qua **Sileo**, **Zebra**, **Filza** (hoặc convert RootHide).
+            * **`CompactStatusBar.dylib`**: File `.dylib` Universal (`arm64` + `arm64e`) cho các công cụ inject rời.
           files: |
             CompactStatusBar_rootless.deb
             CompactStatusBar.dylib

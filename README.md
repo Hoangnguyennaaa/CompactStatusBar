@@ -14,7 +14,7 @@
 * 👉 [**Mở Kho nguồn Sileo / Zebra tại đây**](https://hoangnguyennaaa.github.io/repo) (`https://hoangnguyennaaa.github.io/repo`)
 * 👉 [**Tải file CompactStatusBar (.deb) thủ công**](https://github.com/Hoangnguyennaaa/CompactStatusBar/releases)
 
-* **Phiên bản:** `v1.5.0 (Rootless arm64 & Standalone .dylib)`
+* **Phiên bản:** `v1.5.1 (Universal arm64 + arm64e & Standalone .dylib)`
 * **Hệ điều hành:** iOS / iPadOS 15.0 – 18.6.2 (Tối ưu **iPad Gen 9** Dọc & Ngang).
 * **Hỗ trợ cài qua:** Sileo, Zebra, Filza hoặc Dylib Injector.
 
