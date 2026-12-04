@@ -2,7 +2,7 @@
 
 [![Release](https://img.shields.io/github/v/release/Hoangnguyennaaa/CompactStatusBar?color=brightgreen&label=Phiên%20bản)](https://github.com/Hoangnguyennaaa/CompactStatusBar/releases)
 [![Build DEB](https://github.com/Hoangnguyennaaa/CompactStatusBar/actions/workflows/build_deb.yml/badge.svg)](https://github.com/Hoangnguyennaaa/CompactStatusBar/actions/workflows/build_deb.yml)
-[![Platform](https://img.shields.io/badge/Platform-iOS%2015.0%20--%2018.x-blue.svg)](https://github.com/Hoangnguyennaaa/CompactStatusBar)
+[![Platform](https://img.shields.io/badge/Platform-iOS%20%7C%20iPadOS%2015.0%20--%2018.6.2-blue.svg)](https://github.com/Hoangnguyennaaa/CompactStatusBar)
 [![License](https://img.shields.io/badge/License-MIT-orange.svg)](LICENSE)
 
 **CompactStatusBar** là tweak tinh chỉnh thanh trạng thái (Status Bar) dành cho iPhone/iPad đã Jailbreak. Tweak gom gọn **Pin**, **Sóng di động** và **Wi-Fi / 4G / 5G** vào một biểu tượng tròn 3-trong-1 duy nhất, giúp màn hình gọn gàng, tinh tế và hiện đại hơn.
@@ -13,8 +13,9 @@
 
 👉 [**Tải CompactStatusBar (.deb) mới nhất tại đây**](https://github.com/Hoangnguyennaaa/CompactStatusBar/releases)
 
-* **Phiên bản:** `v1.4.8 (Rootless arm64)`
-* **Hỗ trợ cài qua:** Sileo, Zebra hoặc Filza.
+* **Phiên bản:** `v1.5.0 (Rootless arm64 & Standalone .dylib)`
+* **Hệ điều hành:** iOS / iPadOS 15.0 – 18.6.2 (Tối ưu **iPad Gen 9** Dọc & Ngang).
+* **Hỗ trợ cài qua:** Sileo, Zebra, Filza hoặc Dylib Injector.
 
 ---
 
@@ -41,6 +42,7 @@
 - 📶 **Chấm sóng di động:** 4 chấm tròn uốn cong theo đáy vòng tròn, nhận diện trực quan độ mạnh sóng.
 - 🌐 **Tâm icon thông minh:** Tự động đổi linh hoạt giữa cột sóng Wi-Fi hoặc logo mạng di động (`5G`, `4G`, `LTE`).
 - 🎛️ **Đồng bộ Control Center:** Căn chỉnh vị trí icon trong Trung tâm điều khiển khớp hoàn toàn với thanh trạng thái, không bị lệch.
+- 🔄 **Tối ưu iPad & Xoay Dọc/Ngang:** Hỗ trợ `STUIStatusBar` trên iPadOS 18.6.2, lưu riêng vị trí cho màn hình Dọc & Ngang trên iPad Gen 9, tương thích Split View và iPad bản Wi-Fi Only.
 - ✋ **Kéo thả tự do:** Dễ dàng di chuyển vị trí icon đến bất kỳ góc nào bạn muốn.
 
 ---
@@ -66,8 +68,10 @@
 
 ## 📱 Thiết bị hỗ trợ
 
-| Dòng máy | iOS | Công cụ Jailbreak | Trạng thái |
+| Dòng máy | Hệ điều hành | Công cụ Jailbreak / Inject | Trạng thái |
 | :--- | :--- | :--- | :--- |
+| **iPad Gen 9 (Wi-Fi / 4G)** | iPadOS 18.6.2 (Dọc & Ngang) | Rootless / Dylib Inject (`STUIStatusBar`) | Đã tối ưu |
+| **iPad Gen 7 / checkm8 iPad** | iPadOS 15.0 – 18.x | Palera1n (Rootless) | Hoạt động tốt |
 | **iPhone 7 Plus, 8, X** | iOS 15.0 – 16.7.x | Palera1n (Rootless) | Hoạt động tốt |
 | **iPhone XS đến 14 Series** | iOS 15.0 – 16.5.1 | Dopamine 2.x | Hoạt động tốt |
 | **Thiết bị chạy Serotonin** | iOS 16.0 – 16.6.1 | Bootstrap + Serotonin | Hoạt động tốt |

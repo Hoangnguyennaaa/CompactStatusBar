@@ -177,7 +177,7 @@
 			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>default</key>
-			<false/>
+			<true/>
 			<key>defaults</key>
 			<string>com.hoangnguyen.compactstatusbar</string>
 			<key>key</key>
@@ -191,7 +191,7 @@
 			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>default</key>
-			<false/>
+			<true/>
 			<key>defaults</key>
 			<string>com.hoangnguyen.compactstatusbar</string>
 			<key>key</key>
@@ -226,6 +226,20 @@
 			<string>hideStockTime</string>
 			<key>label</key>
 			<string>Ẩn Đồng hồ / Giờ hệ thống</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.hoangnguyen.compactstatusbar/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.hoangnguyen.compactstatusbar</string>
+			<key>key</key>
+			<string>hideStockDate</string>
+			<key>label</key>
+			<string>Ẩn Ngày tháng cạnh đồng hồ (iPad)</string>
 		</dict>
 		<dict>
 			<key>PostNotification</key>
@@ -303,7 +317,7 @@
 			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>default</key>
-			<false/>
+			<true/>
 			<key>defaults</key>
 			<string>com.hoangnguyen.compactstatusbar</string>
 			<key>key</key>
@@ -315,9 +329,9 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>Căn chỉnh vị trí và kích thước đồng hồ CompactStatusBar trên toàn hệ thống (Màn hình chính, Màn hình khoá, Trong Ứng dụng). Toạ độ X (-280 đến +100), Y (-40 đến +50), Phóng to (0.5x đến 3.0x).</string>
+			<string>Căn chỉnh vị trí và kích thước đồng hồ CompactStatusBar trên toàn hệ thống (hỗ trợ lưu riêng vị trí Màn hình Dọc và Ngang cho iPad Gen 9). Toạ độ X (-900 đến +120), Y (-40 đến +50), Phóng to (0.5x đến 3.0x).</string>
 			<key>label</key>
-			<string>VỊ TRÍ TRÊN THANH TRẠNG THÁI (STATUS BAR)</string>
+			<string>VỊ TRÍ TRÊN THANH TRẠNG THÁI (MÀN HÌNH DỌC / CHUNG)</string>
 		</dict>
 		<dict>
 			<key>PostNotification</key>
@@ -331,9 +345,9 @@
 			<key>key</key>
 			<string>offsetX</string>
 			<key>max</key>
-			<real>100.0</real>
+			<real>120.0</real>
 			<key>min</key>
-			<real>-280.0</real>
+			<real>-900.0</real>
 			<key>showValue</key>
 			<true/>
 		</dict>
@@ -395,7 +409,117 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>Khi bật "Đồng bộ", icon trong Control Center tự động khớp vị trí và cỡ với thanh trạng thái chính. Tắt để chỉnh riêng bằng 3 thanh trượt bên dưới hoặc kéo thả trực tiếp.</string>
+			<string>Tối ưu riêng cho iPad Gen 9 &amp; iPadOS 18.6.2 (tham khảo phong cách cụm status bar của Solo/DuoBar). Khi bật lưu riêng Dọc/Ngang, bạn có thể kéo thả hoặc chỉnh toạ độ độc lập cho từng hướng xoay màn hình.</string>
+			<key>label</key>
+			<string>TỐI ƯU IPAD GEN 9 &amp; XOAY MÀN HÌNH (IPADOS 18)</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.hoangnguyen.compactstatusbar/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.hoangnguyen.compactstatusbar</string>
+			<key>key</key>
+			<string>separatePortraitLandscape</string>
+			<key>label</key>
+			<string>Lưu vị trí &amp; cỡ riêng Dọc / Ngang</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.hoangnguyen.compactstatusbar/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.hoangnguyen.compactstatusbar</string>
+			<key>key</key>
+			<string>soloClusterAnchor</string>
+			<key>label</key>
+			<string>Căn chuẩn cụm Solo / Duo góc phải</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.hoangnguyen.compactstatusbar/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.hoangnguyen.compactstatusbar</string>
+			<key>key</key>
+			<string>wifiOnlyShowWifiDots</string>
+			<key>label</key>
+			<string>iPad Wi-Fi: Hiện sóng Wi-Fi ở chấm đáy</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>VỊ TRÍ KHI XOAY NGANG (LANDSCAPE X / Y / SCALE)</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.hoangnguyen.compactstatusbar/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<real>0.0</real>
+			<key>defaults</key>
+			<string>com.hoangnguyen.compactstatusbar</string>
+			<key>key</key>
+			<string>landscapeOffsetX</string>
+			<key>max</key>
+			<real>120.0</real>
+			<key>min</key>
+			<real>-900.0</real>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.hoangnguyen.compactstatusbar/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<real>0.0</real>
+			<key>defaults</key>
+			<string>com.hoangnguyen.compactstatusbar</string>
+			<key>key</key>
+			<string>landscapeOffsetY</string>
+			<key>max</key>
+			<real>50.0</real>
+			<key>min</key>
+			<real>-40.0</real>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.hoangnguyen.compactstatusbar/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<real>1.0</real>
+			<key>defaults</key>
+			<string>com.hoangnguyen.compactstatusbar</string>
+			<key>key</key>
+			<string>landscapeIconScale</string>
+			<key>max</key>
+			<real>3.0</real>
+			<key>min</key>
+			<real>0.5</real>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>Khi bật "Đồng bộ", icon trong Control Center tự động khớp vị trí và cỡ với thanh trạng thái chính. Tắt để chỉnh riêng bằng các thanh trượt bên dưới hoặc kéo thả trực tiếp.</string>
 			<key>label</key>
 			<string>VỊ TRÍ TRONG TRUNG TÂM ĐIỀU KHIỂN (CONTROL CENTER)</string>
 		</dict>
@@ -459,9 +583,9 @@
 			<key>key</key>
 			<string>ccOffsetX</string>
 			<key>max</key>
-			<real>100.0</real>
+			<real>120.0</real>
 			<key>min</key>
-			<real>-280.0</real>
+			<real>-900.0</real>
 			<key>showValue</key>
 			<true/>
 		</dict>
@@ -506,6 +630,66 @@
 			<string>com.hoangnguyen.compactstatusbar</string>
 			<key>key</key>
 			<string>ccIconScale</string>
+			<key>max</key>
+			<real>3.0</real>
+			<key>min</key>
+			<real>0.5</real>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>CONTROL CENTER KHI XOAY NGANG (X / Y / SCALE)</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.hoangnguyen.compactstatusbar/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<real>0.0</real>
+			<key>defaults</key>
+			<string>com.hoangnguyen.compactstatusbar</string>
+			<key>key</key>
+			<string>ccLandscapeOffsetX</string>
+			<key>max</key>
+			<real>120.0</real>
+			<key>min</key>
+			<real>-900.0</real>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.hoangnguyen.compactstatusbar/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<real>0.0</real>
+			<key>defaults</key>
+			<string>com.hoangnguyen.compactstatusbar</string>
+			<key>key</key>
+			<string>ccLandscapeOffsetY</string>
+			<key>max</key>
+			<real>60.0</real>
+			<key>min</key>
+			<real>-50.0</real>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.hoangnguyen.compactstatusbar/ReloadPrefs</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<real>1.0</real>
+			<key>defaults</key>
+			<string>com.hoangnguyen.compactstatusbar</string>
+			<key>key</key>
+			<string>ccLandscapeIconScale</string>
 			<key>max</key>
 			<real>3.0</real>
 			<key>min</key>

@@ -78,6 +78,90 @@ static BOOL getIOKitBattery(CGFloat *outLevel, BOOL *outCharging) {
     return found;
 }
 
+static BOOL deviceHasCellularCapability(void) {
+    static BOOL hasCell = NO;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        void *mg = dlopen("/usr/lib/libMobileGestalt.dylib", RTLD_LAZY);
+        if (mg) {
+            typedef Boolean (*MGGetBoolAnswerFn)(CFStringRef);
+            MGGetBoolAnswerFn mgBool = (MGGetBoolAnswerFn)dlsym(mg, "MGGetBoolAnswer");
+            if (mgBool) {
+                hasCell = (BOOL)(mgBool(CFSTR("cellular-data")) || mgBool(CFSTR("CellularTelephonyCapability")));
+                return;
+            }
+        }
+        // Fallback: iPhone always has cellular; on iPad check CTTelephonyNetworkInfo / SBTelephonyManager
+        if ([UIDevice currentDevice].userInterfaceIdiom != UIUserInterfaceIdiomPad) {
+            hasCell = YES;
+        } else {
+            Class ctClass = objc_getClass("CTTelephonyNetworkInfo");
+            if (ctClass) {
+                id ctInfo = [[ctClass alloc] init];
+                if (ctInfo && [ctInfo respondsToSelector:@selector(serviceSubscriberCellularProviders)]) {
+                    NSDictionary *providers = [ctInfo performSelector:@selector(serviceSubscriberCellularProviders)];
+                    if (providers && providers.count > 0) hasCell = YES;
+                }
+            }
+        }
+    });
+    return hasCell;
+}
+
+static inline BOOL isCurrentDevicePad(void) {
+    return ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad);
+}
+
+static inline BOOL isLandscapeForView(UIView *view) {
+    if (view && view.window) {
+        if (@available(iOS 13.0, *)) {
+            UIWindowScene *scene = view.window.windowScene;
+            if (scene && scene.interfaceOrientation != UIInterfaceOrientationUnknown) {
+                return UIInterfaceOrientationIsLandscape(scene.interfaceOrientation);
+            }
+        }
+        if (view.window.screen) {
+            CGSize s = view.window.screen.bounds.size;
+            if (s.width > 0 && s.height > 0 && s.width != s.height) {
+                return s.width > s.height;
+            }
+        }
+        CGSize wb = view.window.bounds.size;
+        if (wb.width > 0 && wb.height > 0 && wb.width != wb.height) {
+            return wb.width > wb.height;
+        }
+    }
+    CGSize sb = [UIScreen mainScreen].bounds.size;
+    return sb.width > sb.height;
+}
+
+static UIWindow *getActiveKeyWindowForView(UIView *view) {
+    if (view && view.window && !view.window.hidden) {
+        return view.window;
+    }
+    if (@available(iOS 13.0, *)) {
+        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+            UIWindowScene *ws = (UIWindowScene *)scene;
+            if (ws.activationState == UISceneActivationStateForegroundActive) {
+                for (UIWindow *w in ws.windows) {
+                    if (w.isKeyWindow && !w.hidden && w.bounds.size.width > 200) return w;
+                }
+                for (UIWindow *w in ws.windows) {
+                    if (!w.hidden && w.bounds.size.width > 200) return w;
+                }
+            }
+        }
+    }
+    for (UIWindow *w in [UIApplication sharedApplication].windows) {
+        if (w.isKeyWindow && !w.hidden && w.bounds.size.width > 200) return w;
+    }
+    for (UIWindow *w in [UIApplication sharedApplication].windows) {
+        if (!w.hidden && w.bounds.size.width > 200) return w;
+    }
+    return nil;
+}
+
 // MARK: - Status Bar Live Data Cache (Authoritative real-time system state)
 static BOOL g_sbDataValid = NO;
 static BOOL g_sbWifiEnabled = NO;
@@ -178,21 +262,32 @@ struct if_data_compact {
 static BOOL p_enabled = YES;
 static BOOL p_dragModeEnabled = NO;
 
-// Main Status Bar Position Preferences
+// Main Status Bar Position Preferences (Portrait & Landscape)
 static CGFloat p_iconScale = 1.0;
 static CGFloat p_iconOpacity = 1.0;
 static CGFloat p_offsetX = 0.0;
 static CGFloat p_offsetY = 0.0;
 
-// Control Center Separated Position Preferences
+static BOOL p_separatePortraitLandscape = YES;
+static CGFloat p_landscapeOffsetX = 0.0;
+static CGFloat p_landscapeOffsetY = 0.0;
+static CGFloat p_landscapeIconScale = 1.0;
+
+// Control Center Separated Position Preferences (Portrait & Landscape)
 static BOOL p_ccEnabled = YES;
 static BOOL p_ccSyncWithStatusBar = YES;
 static BOOL p_ccHideStockBattery = YES;
 static CGFloat p_ccOffsetX = 0.0;
 static CGFloat p_ccOffsetY = 0.0;
 static CGFloat p_ccIconScale = 1.0;
+static CGFloat p_ccLandscapeOffsetX = 0.0;
+static CGFloat p_ccLandscapeOffsetY = 0.0;
+static CGFloat p_ccLandscapeIconScale = 1.0;
 
-// In-App Separated Position Preferences
+// iPadOS 18 & Solo Reference Preferences
+static BOOL p_soloClusterAnchor = YES;
+static BOOL p_wifiOnlyShowWifiDots = YES;
+static BOOL p_hideStockDate = NO;
 
 static int p_deviceModel = 0; // 0 = Auto, 1 = Island, 2 = Notch, 3 = Classic
 static int p_batteryPercentMode = 4; // 0 = An, 1 = O tam, 2 = Ke ben, 3 = Mep trai, 4 = Dinh vom (Top Crown)
@@ -226,8 +321,8 @@ static BOOL p_springAnimations = YES;
 // Stock Status Bar Item Hiding
 static BOOL p_hideStockBattery = YES;
 static BOOL p_hideStockBatteryPercent = YES;
-static BOOL p_hideStockWifi = NO;
-static BOOL p_hideStockCellular = NO;
+static BOOL p_hideStockWifi = YES;
+static BOOL p_hideStockCellular = YES;
 static BOOL p_hideStockCarrier = NO;
 static BOOL p_hideStockTime = NO;
 static BOOL p_hideStockLocation = NO;
@@ -235,7 +330,7 @@ static BOOL p_hideStockVPN = NO;
 static BOOL p_hideStockFocus = NO;
 static BOOL p_hideStockAlarm = NO;
 static BOOL p_hideStockBluetooth = NO;
-static BOOL p_hideStockAirplane = NO;
+static BOOL p_hideStockAirplane = YES;
 
 // Gestures
 static int p_actionSingleTap = 0;
@@ -248,6 +343,9 @@ static void loadPrefs(void) {
 
     NSString *prefPath = @"/var/mobile/Library/Preferences/com.hoangnguyen.compactstatusbar.plist";
     NSDictionary *prefs = [NSDictionary dictionaryWithContentsOfFile:prefPath];
+    if (!prefs) {
+        prefs = [NSDictionary dictionaryWithContentsOfFile:@"/var/jb/var/mobile/Library/Preferences/com.hoangnguyen.compactstatusbar.plist"];
+    }
 
     Boolean keyExists = false;
     CFIndex idx = 0;
@@ -314,6 +412,57 @@ static void loadPrefs(void) {
     if (ref) { p_ccIconScale = [(__bridge id)ref floatValue]; CFRelease(ref); }
     else if (prefs && prefs[@"ccIconScale"]) p_ccIconScale = [prefs[@"ccIconScale"] floatValue];
     else p_ccIconScale = 1.0;
+
+    // Landscape & iPadOS 18 / Solo preferences
+    b = CFPreferencesGetAppBooleanValue(CFSTR("separatePortraitLandscape"), CFSTR("com.hoangnguyen.compactstatusbar"), &keyExists);
+    if (keyExists) p_separatePortraitLandscape = (BOOL)b;
+    else if (prefs && prefs[@"separatePortraitLandscape"]) p_separatePortraitLandscape = [prefs[@"separatePortraitLandscape"] boolValue];
+    else p_separatePortraitLandscape = YES;
+
+    ref = CFPreferencesCopyAppValue(CFSTR("landscapeOffsetX"), CFSTR("com.hoangnguyen.compactstatusbar"));
+    if (ref) { p_landscapeOffsetX = [(__bridge id)ref floatValue]; CFRelease(ref); }
+    else if (prefs && prefs[@"landscapeOffsetX"]) p_landscapeOffsetX = [prefs[@"landscapeOffsetX"] floatValue];
+    else p_landscapeOffsetX = 0.0;
+
+    ref = CFPreferencesCopyAppValue(CFSTR("landscapeOffsetY"), CFSTR("com.hoangnguyen.compactstatusbar"));
+    if (ref) { p_landscapeOffsetY = [(__bridge id)ref floatValue]; CFRelease(ref); }
+    else if (prefs && prefs[@"landscapeOffsetY"]) p_landscapeOffsetY = [prefs[@"landscapeOffsetY"] floatValue];
+    else p_landscapeOffsetY = 0.0;
+
+    ref = CFPreferencesCopyAppValue(CFSTR("landscapeIconScale"), CFSTR("com.hoangnguyen.compactstatusbar"));
+    if (ref) { p_landscapeIconScale = [(__bridge id)ref floatValue]; CFRelease(ref); }
+    else if (prefs && prefs[@"landscapeIconScale"]) p_landscapeIconScale = [prefs[@"landscapeIconScale"] floatValue];
+    else p_landscapeIconScale = 1.0;
+
+    ref = CFPreferencesCopyAppValue(CFSTR("ccLandscapeOffsetX"), CFSTR("com.hoangnguyen.compactstatusbar"));
+    if (ref) { p_ccLandscapeOffsetX = [(__bridge id)ref floatValue]; CFRelease(ref); }
+    else if (prefs && prefs[@"ccLandscapeOffsetX"]) p_ccLandscapeOffsetX = [prefs[@"ccLandscapeOffsetX"] floatValue];
+    else p_ccLandscapeOffsetX = 0.0;
+
+    ref = CFPreferencesCopyAppValue(CFSTR("ccLandscapeOffsetY"), CFSTR("com.hoangnguyen.compactstatusbar"));
+    if (ref) { p_ccLandscapeOffsetY = [(__bridge id)ref floatValue]; CFRelease(ref); }
+    else if (prefs && prefs[@"ccLandscapeOffsetY"]) p_ccLandscapeOffsetY = [prefs[@"ccLandscapeOffsetY"] floatValue];
+    else p_ccLandscapeOffsetY = 0.0;
+
+    ref = CFPreferencesCopyAppValue(CFSTR("ccLandscapeIconScale"), CFSTR("com.hoangnguyen.compactstatusbar"));
+    if (ref) { p_ccLandscapeIconScale = [(__bridge id)ref floatValue]; CFRelease(ref); }
+    else if (prefs && prefs[@"ccLandscapeIconScale"]) p_ccLandscapeIconScale = [prefs[@"ccLandscapeIconScale"] floatValue];
+    else p_ccLandscapeIconScale = 1.0;
+
+    b = CFPreferencesGetAppBooleanValue(CFSTR("soloClusterAnchor"), CFSTR("com.hoangnguyen.compactstatusbar"), &keyExists);
+    if (keyExists) p_soloClusterAnchor = (BOOL)b;
+    else if (prefs && prefs[@"soloClusterAnchor"]) p_soloClusterAnchor = [prefs[@"soloClusterAnchor"] boolValue];
+    else p_soloClusterAnchor = YES;
+
+    b = CFPreferencesGetAppBooleanValue(CFSTR("wifiOnlyShowWifiDots"), CFSTR("com.hoangnguyen.compactstatusbar"), &keyExists);
+    if (keyExists) p_wifiOnlyShowWifiDots = (BOOL)b;
+    else if (prefs && prefs[@"wifiOnlyShowWifiDots"]) p_wifiOnlyShowWifiDots = [prefs[@"wifiOnlyShowWifiDots"] boolValue];
+    else p_wifiOnlyShowWifiDots = YES;
+
+    b = CFPreferencesGetAppBooleanValue(CFSTR("hideStockDate"), CFSTR("com.hoangnguyen.compactstatusbar"), &keyExists);
+    if (keyExists) p_hideStockDate = (BOOL)b;
+    else if (prefs && prefs[@"hideStockDate"]) p_hideStockDate = [prefs[@"hideStockDate"] boolValue];
+    else p_hideStockDate = NO;
 
 
 
@@ -491,19 +640,31 @@ static void loadPrefs(void) {
     else p_springAnimations = YES;
 }
 
-static inline CGFloat getEffectiveOffsetX(BOOL isCC) {
-    if (isCC) return p_ccSyncWithStatusBar ? p_offsetX : p_ccOffsetX;
-    return p_offsetX;
+static inline CGFloat getEffectiveOffsetX(BOOL isCC, BOOL isLandscape) {
+    BOOL useL = (p_separatePortraitLandscape && isLandscape);
+    if (isCC) {
+        if (p_ccSyncWithStatusBar) return useL ? p_landscapeOffsetX : p_offsetX;
+        return useL ? p_ccLandscapeOffsetX : p_ccOffsetX;
+    }
+    return useL ? p_landscapeOffsetX : p_offsetX;
 }
 
-static inline CGFloat getEffectiveOffsetY(BOOL isCC) {
-    if (isCC) return p_ccSyncWithStatusBar ? p_offsetY : p_ccOffsetY;
-    return p_offsetY;
+static inline CGFloat getEffectiveOffsetY(BOOL isCC, BOOL isLandscape) {
+    BOOL useL = (p_separatePortraitLandscape && isLandscape);
+    if (isCC) {
+        if (p_ccSyncWithStatusBar) return useL ? p_landscapeOffsetY : p_offsetY;
+        return useL ? p_ccLandscapeOffsetY : p_ccOffsetY;
+    }
+    return useL ? p_landscapeOffsetY : p_offsetY;
 }
 
-static inline CGFloat getEffectiveIconScale(BOOL isCC) {
-    if (isCC) return p_ccSyncWithStatusBar ? p_iconScale : p_ccIconScale;
-    return p_iconScale;
+static inline CGFloat getEffectiveIconScale(BOOL isCC, BOOL isLandscape) {
+    BOOL useL = (p_separatePortraitLandscape && isLandscape);
+    if (isCC) {
+        if (p_ccSyncWithStatusBar) return useL ? p_landscapeIconScale : p_iconScale;
+        return useL ? p_ccLandscapeIconScale : p_ccIconScale;
+    }
+    return useL ? p_landscapeIconScale : p_iconScale;
 }
 
 static void savePreferenceNumber(NSString *key, NSNumber *val) {
@@ -576,12 +737,18 @@ static NSString *formatSpeedCompact(double bytesPerSec) {
     }
 }
 
+static inline BOOL isStatusBarHostClassName(NSString *cn) {
+    return ([cn isEqualToString:@"STUIStatusBar"] ||
+            [cn isEqualToString:@"_UIStatusBar"] ||
+            [cn isEqualToString:@"UIStatusBar"]);
+}
+
 static void updateLiveDataFromStatusBar(UIView *container, id optData) {
     if (!container && !optData) return;
     UIView *hostBar = container;
     while (hostBar) {
         NSString *cn = NSStringFromClass([hostBar class]);
-        if ([cn isEqualToString:@"_UIStatusBar"] || [cn isEqualToString:@"UIStatusBar"]) {
+        if (isStatusBarHostClassName(cn)) {
             break;
         }
         hostBar = hostBar.superview;
@@ -589,28 +756,44 @@ static void updateLiveDataFromStatusBar(UIView *container, id optData) {
     id cData = optData;
     if (!cData && hostBar) {
         if ([hostBar respondsToSelector:@selector(currentData)]) {
-            cData = [hostBar performSelector:@selector(currentData)];
+            @try { cData = [hostBar performSelector:@selector(currentData)]; } @catch (__unused id e) {}
         }
         if (!cData && [hostBar respondsToSelector:@selector(currentAggregatedData)]) {
-            cData = [hostBar performSelector:@selector(currentAggregatedData)];
+            @try { cData = [hostBar performSelector:@selector(currentAggregatedData)]; } @catch (__unused id e) {}
         }
     }
     if (cData) {
         @try {
-            id bEntry = [cData valueForKey:@"batteryEntry"];
-            if (bEntry) {
-                if ([bEntry respondsToSelector:@selector(capacity)]) {
-                    g_sbBatteryCapacity = ((CGFloat (*)(id, SEL))objc_msgSend)(bEntry, @selector(capacity));
-                }
-                if ([bEntry respondsToSelector:@selector(state)]) {
-                    NSInteger bState = ((NSInteger (*)(id, SEL))objc_msgSend)(bEntry, @selector(state));
-                    g_sbBatteryCharging = (bState == 2 || bState == 3);
-                }
-                if ([bEntry respondsToSelector:@selector(saverModeActive)]) {
-                    g_sbBatterySaverMode = ((BOOL (*)(id, SEL))objc_msgSend)(bEntry, @selector(saverModeActive));
-                }
+            // iOS 17/18 STStatusBarData uses mainBatteryEntry; iOS 15/16 uses batteryEntry
+            id bEntry = nil;
+            @try { bEntry = [cData valueForKey:@"mainBatteryEntry"]; } @catch (__unused id e) {}
+            if (!bEntry) {
+                @try { bEntry = [cData valueForKey:@"batteryEntry"]; } @catch (__unused id e) {}
             }
-            id wEntry = [cData valueForKey:@"wifiEntry"];
+            if (bEntry) {
+                @try {
+                    id capVal = [bEntry valueForKey:@"capacity"];
+                    if ([capVal respondsToSelector:@selector(doubleValue)]) {
+                        double rawCap = [capVal doubleValue];
+                        g_sbBatteryCapacity = (rawCap > 1.0) ? (CGFloat)(rawCap / 100.0) : (CGFloat)rawCap;
+                    }
+                } @catch (__unused id e) {}
+                @try {
+                    id stateVal = [bEntry valueForKey:@"state"];
+                    if ([stateVal respondsToSelector:@selector(integerValue)]) {
+                        NSInteger bState = [stateVal integerValue];
+                        g_sbBatteryCharging = (bState != 0);
+                    }
+                } @catch (__unused id e) {}
+                @try {
+                    id saverVal = [bEntry valueForKey:@"saverModeActive"];
+                    if ([saverVal respondsToSelector:@selector(boolValue)]) {
+                        g_sbBatterySaverMode = [saverVal boolValue];
+                    }
+                } @catch (__unused id e) {}
+            }
+            id wEntry = nil;
+            @try { wEntry = [cData valueForKey:@"wifiEntry"]; } @catch (__unused id e) {}
             if (wEntry && [wEntry respondsToSelector:@selector(isEnabled)]) {
                 g_sbWifiEnabled = ((BOOL (*)(id, SEL))objc_msgSend)(wEntry, @selector(isEnabled));
                 if ([wEntry respondsToSelector:@selector(displayValue)]) {
@@ -620,7 +803,8 @@ static void updateLiveDataFromStatusBar(UIView *container, id optData) {
                 g_sbWifiEnabled = NO;
                 g_sbWifiBars = 0;
             }
-            id ceEntry = [cData valueForKey:@"cellularEntry"];
+            id ceEntry = nil;
+            @try { ceEntry = [cData valueForKey:@"cellularEntry"]; } @catch (__unused id e) {}
             if (ceEntry && [ceEntry respondsToSelector:@selector(isEnabled)]) {
                 g_sbCellularEnabled = ((BOOL (*)(id, SEL))objc_msgSend)(ceEntry, @selector(isEnabled));
                 if ([ceEntry respondsToSelector:@selector(displayValue)]) {
@@ -634,7 +818,8 @@ static void updateLiveDataFromStatusBar(UIView *container, id optData) {
                 g_sbCellularBars = 0;
                 g_sbCellularType = nil;
             }
-            id apEntry = [cData valueForKey:@"airplaneModeEntry"];
+            id apEntry = nil;
+            @try { apEntry = [cData valueForKey:@"airplaneModeEntry"]; } @catch (__unused id e) {}
             if (apEntry && [apEntry respondsToSelector:@selector(isEnabled)]) {
                 g_sbAirplaneEnabled = ((BOOL (*)(id, SEL))objc_msgSend)(apEntry, @selector(isEnabled));
             } else {
@@ -756,6 +941,9 @@ static NSString *getNetworkTypeString(void) {
             return ssid;
         }
         return isVPNActive() ? @"Wi-Fi [VPN]" : @"Wi-Fi";
+    }
+    if (!deviceHasCellularCapability()) {
+        return isVPNActive() ? @"Offline [VPN]" : @"Offline";
     }
     if (isNoSIMPresent()) {
         return isVPNActive() ? @"No SIM [VPN]" : @"No SIM";
@@ -905,6 +1093,7 @@ static BOOL isAirplaneModeActive(void) {
 }
 
 static BOOL isNoSIMPresent(void) {
+    if (!deviceHasCellularCapability()) return NO;
     if (isAirplaneModeActive()) return NO;
 
     Class teleClass = objc_getClass("SBTelephonyManager");
@@ -1040,6 +1229,38 @@ static void SafeSwizzle(Class cls, SEL origSel, IMP newImp, IMP *origImp) {
 @class CompactStatusView;
 static __weak CompactStatusView *g_activeStatusView = nil;
 static __weak CompactStatusView *g_activeCCStatusView = nil;
+static NSHashTable *g_allStatusViews = nil;
+
+static void CSBRegisterStatusView(CompactStatusView *v) {
+    if (!v) return;
+    if (!g_allStatusViews) {
+        g_allStatusViews = [NSHashTable weakObjectsHashTable];
+    }
+    if (![g_allStatusViews containsObject:v]) {
+        [g_allStatusViews addObject:v];
+    }
+}
+
+static void CSBForEachStatusView(void (^block)(CompactStatusView *v)) {
+    if (!block) return;
+    NSMutableSet *visited = [NSMutableSet set];
+    if (g_allStatusViews) {
+        for (CompactStatusView *v in g_allStatusViews.allObjects) {
+            if (v) {
+                [visited addObject:v];
+                block(v);
+            }
+        }
+    }
+    if (g_activeStatusView && ![visited containsObject:g_activeStatusView]) {
+        [visited addObject:g_activeStatusView];
+        block(g_activeStatusView);
+    }
+    if (g_activeCCStatusView && ![visited containsObject:g_activeCCStatusView]) {
+        [visited addObject:g_activeCCStatusView];
+        block(g_activeCCStatusView);
+    }
+}
 
 
 
@@ -1069,6 +1290,7 @@ static __weak CompactStatusView *g_activeCCStatusView = nil;
 @property (nonatomic, assign) BOOL isControlCenter;
 @property (nonatomic, assign) BOOL showRAM;
 @property (nonatomic, assign) BOOL isBreathing;
+@property (nonatomic, assign) BOOL lastDarkBlurMode;
 @property (nonatomic, strong) NSTimer *timer;
 @property (nonatomic, assign) uint64_t lastDownloadBytes;
 @property (nonatomic, assign) uint64_t lastUploadBytes;
@@ -1107,9 +1329,45 @@ static __weak CompactStatusView *g_activeCCStatusView = nil;
 
 static void CompactStatusBarPowerChanged(void *ctx) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (g_activeStatusView) [g_activeStatusView updateStats];
-        if (g_activeCCStatusView) [g_activeCCStatusView updateStats];
+        CSBForEachStatusView(^(CompactStatusView *v) {
+            [v updateStats];
+        });
     });
+}
+
+static CGPoint CSBComputeTargetCenter(CompactStatusView *v, UIView *host, BOOL isCC, BOOL isLandscape, CGFloat scale) {
+    CGFloat offX = getEffectiveOffsetX(isCC, isLandscape);
+    CGFloat offY = getEffectiveOffsetY(isCC, isLandscape);
+    CGFloat totalW = v.pillContainerView.frame.size.width;
+    if (totalW < 22.0f) totalW = 22.0f;
+    if (scale < 0.2f) scale = 1.0f;
+
+    CGFloat hostW = host ? host.bounds.size.width : 0.0f;
+    CGFloat baseX = v.anchorCenter.x + offX;
+    CGFloat expandShift = 0.0f;
+    if (totalW > 22.0f) {
+        BOOL expandLeft = (hostW <= 0.0f) || (baseX >= hostW * 0.45f);
+        expandShift = (totalW - 22.0f) * 0.5f * scale * (expandLeft ? -1.0f : 1.0f);
+    }
+
+    CGFloat tx = baseX + expandShift;
+    CGFloat ty = v.anchorCenter.y + offY;
+
+    if (hostW > 20.0f) {
+        CGFloat halfVisW = (totalW * scale) * 0.5f;
+        if (hostW > halfVisW * 2.0f + 8.0f) {
+            CGFloat minX = halfVisW + 4.0f;
+            CGFloat maxX = hostW - halfVisW - 4.0f;
+            tx = MIN(MAX(tx, minX), maxX);
+        } else {
+            tx = hostW * 0.5f;
+        }
+    }
+    if (!isCC && host && host.bounds.size.height > 10.0f) {
+        CGFloat minY = MAX(6.0f, 9.0f * scale);
+        ty = MAX(ty, minY);
+    }
+    return CGPointMake(tx, ty);
 }
 
 static void registerIOKitPowerNotification(void) {
@@ -1148,8 +1406,11 @@ static void registerIOKitPowerNotification(void) {
         [self setupGestures];
         [self applyPreferences];
 
+        CSBRegisterStatusView(self);
         registerIOKitPowerNotification();
-        [UIDevice currentDevice].batteryMonitoringEnabled = YES;
+        if (![[[NSBundle mainBundle] bundleIdentifier] isEqualToString:@"com.apple.springboard"]) {
+            [UIDevice currentDevice].batteryMonitoringEnabled = YES;
+        }
         getNetworkTrafficBytes(&_lastDownloadBytes, &_lastUploadBytes);
         self.lastSampleTime = [NSDate timeIntervalSinceReferenceDate];
 
@@ -1242,10 +1503,19 @@ static void registerIOKitPowerNotification(void) {
 - (void)applyPreferences {
     self.showRAM = p_showRAM;
     [self rebuildGaugePaths];
-    CGFloat scale = getEffectiveIconScale(self.isControlCenter);
+    BOOL isLand = isLandscapeForView(self);
+    CGFloat scale = getEffectiveIconScale(self.isControlCenter, isLand);
     if (scale < 0.2) scale = 1.0;
     self.transform = CGAffineTransformMakeScale(scale, scale);
     self.alpha = p_iconOpacity;
+    CGFloat cs = [UIScreen mainScreen].scale * MAX(scale, 1.0f);
+    _topPercentLabel.layer.contentsScale = cs;
+    _centerLabel.layer.contentsScale = cs;
+    _sidePercentLabel.layer.contentsScale = cs;
+    _batteryPercentLabel.layer.contentsScale = cs;
+    _networkSpeedLabel.layer.contentsScale = cs;
+    _ssidLabel.layer.contentsScale = cs;
+    _ramLabel.layer.contentsScale = cs;
     if (p_dragModeEnabled) {
         self.layer.borderColor = self.isControlCenter ? [UIColor colorWithRed:1.0 green:0.8 blue:0.2 alpha:1.0].CGColor : [UIColor colorWithRed:0.2 green:0.9 blue:0.4 alpha:1.0].CGColor;
         self.layer.borderWidth = 2.0;
@@ -1321,62 +1591,78 @@ static void registerIOKitPowerNotification(void) {
             }
         }
         if (self.anchorCenter.x <= 0) {
-            CGFloat offX = getEffectiveOffsetX(self.isControlCenter);
-            CGFloat offY = getEffectiveOffsetY(self.isControlCenter);
+            BOOL isLand = isLandscapeForView(self);
+            CGFloat offX = getEffectiveOffsetX(self.isControlCenter, isLand);
+            CGFloat offY = getEffectiveOffsetY(self.isControlCenter, isLand);
             CGFloat totalW = self.pillContainerView.frame.size.width;
             if (totalW < 22.0) totalW = 22.0;
-            self.anchorCenter = CGPointMake(self.center.x - (totalW - 22.0) / 2.0 - offX, self.center.y - offY);
+            self.anchorCenter = CGPointMake(self.center.x - offX, self.center.y - offY);
         }
     }
 
+    BOOL isLand = isLandscapeForView(self);
+    CGFloat scale = getEffectiveIconScale(self.isControlCenter, isLand);
+    if (scale < 0.2f) scale = 1.0f;
     CGFloat totalW = self.pillContainerView.frame.size.width;
     if (totalW < 22.0) totalW = 22.0;
-    CGFloat curX = (self.center.x - (totalW - 22.0) / 2.0) - self.anchorCenter.x;
+    CGFloat hostW = superview.bounds.size.width;
+    CGFloat expandShift = 0.0f;
+    if (totalW > 22.0f) {
+        BOOL expandLeft = (hostW <= 0.0f) || (self.center.x >= hostW * 0.45f);
+        expandShift = (totalW - 22.0f) * 0.5f * scale * (expandLeft ? -1.0f : 1.0f);
+    }
+    CGFloat curX = (self.center.x - expandShift) - self.anchorCenter.x;
     CGFloat curY = self.center.y - self.anchorCenter.y;
+    BOOL useLandscape = (p_separatePortraitLandscape && isLand);
     if (self.isControlCenter) {
-        p_ccOffsetX = curX;
-        p_ccOffsetY = curY;
+        if (useLandscape) {
+            p_ccLandscapeOffsetX = curX;
+            p_ccLandscapeOffsetY = curY;
+        } else {
+            p_ccOffsetX = curX;
+            p_ccOffsetY = curY;
+        }
     } else {
-        p_offsetX = curX;
-        p_offsetY = curY;
+        if (useLandscape) {
+            p_landscapeOffsetX = curX;
+            p_landscapeOffsetY = curY;
+        } else {
+            p_offsetX = curX;
+            p_offsetY = curY;
+        }
     }
 
     [self updateDragHUDWithX:curX y:curY finished:(pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled)];
 
     if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
         [UIView animateWithDuration:0.2 delay:0 usingSpringWithDamping:0.75 initialSpringVelocity:0.5 options:0 animations:^{
-            CGFloat scale = getEffectiveIconScale(self.isControlCenter);
-            if (scale < 0.2) scale = 1.0;
-            self.transform = CGAffineTransformMakeScale(scale, scale);
+            CGFloat endScale = getEffectiveIconScale(self.isControlCenter, isLand);
+            if (endScale < 0.2) endScale = 1.0;
+            self.transform = CGAffineTransformMakeScale(endScale, endScale);
             self.alpha = p_iconOpacity;
         } completion:nil];
         if (self.isControlCenter) {
-            savePreferenceNumber(@"ccOffsetX", @(curX));
-            savePreferenceNumber(@"ccOffsetY", @(curY));
+            savePreferenceNumber(useLandscape ? @"ccLandscapeOffsetX" : @"ccOffsetX", @(curX));
+            savePreferenceNumber(useLandscape ? @"ccLandscapeOffsetY" : @"ccOffsetY", @(curY));
             savePreferenceNumber(@"ccSyncWithStatusBar", @NO);
         } else {
-            savePreferenceNumber(@"offsetX", @(curX));
-            savePreferenceNumber(@"offsetY", @(curY));
+            savePreferenceNumber(useLandscape ? @"landscapeOffsetX" : @"offsetX", @(curX));
+            savePreferenceNumber(useLandscape ? @"landscapeOffsetY" : @"offsetY", @(curY));
         }
         triggerHaptic(2);
     }
 }
 
 - (void)updateDragHUDWithX:(CGFloat)x y:(CGFloat)y finished:(BOOL)finished {
-    UIWindow *keyWindow = [UIApplication sharedApplication].keyWindow;
-    if (!keyWindow) {
-        for (UIWindow *w in [UIApplication sharedApplication].windows) {
-            if (!w.hidden && w.bounds.size.width > 200) {
-                keyWindow = w;
-                break;
-            }
-        }
-    }
+    UIWindow *keyWindow = getActiveKeyWindowForView(self);
     if (!keyWindow) return;
 
     UILabel *hud = (UILabel *)[keyWindow viewWithTag:998833];
+    CGFloat hudW = 280.0;
+    CGFloat hudX = (keyWindow.bounds.size.width - hudW) / 2.0;
+    CGFloat hudY = MAX(keyWindow.safeAreaInsets.top, 24.0) + 16.0;
     if (!hud) {
-        hud = [[UILabel alloc] initWithFrame:CGRectMake((keyWindow.bounds.size.width - 240) / 2.0, 52.0, 240.0, 32.0)];
+        hud = [[UILabel alloc] initWithFrame:CGRectMake(hudX, hudY, hudW, 32.0)];
         hud.tag = 998833;
         hud.backgroundColor = [UIColor colorWithWhite:0.1 alpha:0.92];
         hud.textColor = [UIColor colorWithRed:0.2 green:0.9 blue:0.5 alpha:1.0];
@@ -1387,11 +1673,16 @@ static void registerIOKitPowerNotification(void) {
         hud.layer.borderColor = [UIColor colorWithWhite:0.35 alpha:1.0].CGColor;
         hud.layer.borderWidth = 1.0;
         hud.userInteractionEnabled = NO;
+        hud.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
         [keyWindow addSubview:hud];
+    } else {
+        hud.frame = CGRectMake(hudX, hudY, hudW, 32.0);
     }
     [keyWindow bringSubviewToFront:hud];
 
-    NSString *area = self.isControlCenter ? @"🎛️ Control Center" : @"📊 Thanh trạng thái";
+    NSString *orientTag = p_separatePortraitLandscape ? (isLandscapeForView(self) ? @" [Ngang]" : @" [Dọc]") : @"";
+    NSString *area = self.isControlCenter ? [NSString stringWithFormat:@"🎛️ Control Center%@", orientTag]
+                                          : [NSString stringWithFormat:@"📊 Thanh trạng thái%@", orientTag];
     if (!finished) {
         hud.text = [NSString stringWithFormat:@"%@: X: %+.0f | Y: %+.0f", area, x, y];
         hud.alpha = 1.0;
@@ -1848,27 +2139,17 @@ static void executeAction(int actionCode, CompactStatusView *view) {
     p_showRAM = self.showRAM;
     savePreferenceNumber(@"showRAM", @(self.showRAM));
     [self updateStats];
-    if (g_activeStatusView && g_activeStatusView != self) {
-        g_activeStatusView.showRAM = self.showRAM;
-        [g_activeStatusView updateStats];
-    }
-    if (g_activeCCStatusView && g_activeCCStatusView != self) {
-        g_activeCCStatusView.showRAM = self.showRAM;
-        [g_activeCCStatusView updateStats];
-    }
+    CSBForEachStatusView(^(CompactStatusView *v) {
+        if (v != self) {
+            v.showRAM = self.showRAM;
+            [v updateStats];
+        }
+    });
 }
 
 // MARK: - HUD Popup: Interactive Frosted Card
 - (void)showHUD {
-    UIWindow *keyWindow = [UIApplication sharedApplication].keyWindow;
-    if (!keyWindow) {
-        for (UIWindow *w in [UIApplication sharedApplication].windows) {
-            if (!w.hidden && w.bounds.size.width > 200) {
-                keyWindow = w;
-                break;
-            }
-        }
-    }
+    UIWindow *keyWindow = getActiveKeyWindowForView(self);
     if (!keyWindow) return;
 
     UIView *existingHUD = [keyWindow viewWithTag:998822];
@@ -1882,10 +2163,17 @@ static void executeAction(int actionCode, CompactStatusView *view) {
         return;
     }
 
-    float rawBat = [UIDevice currentDevice].batteryLevel;
-    int batPercent = (rawBat < 0) ? 100 : (int)(rawBat * 100);
-    BOOL charging = ([UIDevice currentDevice].batteryState == UIDeviceBatteryStateCharging || [UIDevice currentDevice].batteryState == UIDeviceBatteryStateFull);
+    CGFloat hudBat = 1.0;
+    BOOL charging = NO;
     BOOL lowPower = [NSProcessInfo processInfo].isLowPowerModeEnabled;
+    if (!getIOKitBattery(&hudBat, &charging)) {
+        if (g_sbBatteryCapacity >= 0.0) {
+            hudBat = g_sbBatteryCapacity;
+            charging = g_sbBatteryCharging;
+        }
+    }
+    if (g_sbBatterySaverMode) lowPower = YES;
+    int batPercent = (int)lroundf(hudBat * 100.0f);
 
     uint64_t ramUsed = 0, ramTotal = 0;
     getRAMUsedRatio(&ramUsed, &ramTotal);
@@ -1894,7 +2182,8 @@ static void executeAction(int actionCode, CompactStatusView *view) {
     int ramPercent = (int)((double)ramUsed / (double)ramTotal * 100);
 
     NSString *ssid = getConnectedSSID();
-    NSString *netName = ssid ? [NSString stringWithFormat:@"Wi-Fi: %@", ssid] : @"Mạng di động (LTE/5G)";
+    NSString *netName = ssid ? [NSString stringWithFormat:@"Wi-Fi: %@", ssid]
+                             : (deviceHasCellularCapability() ? @"Mạng di động (LTE/5G)" : @"Wi-Fi: Ngoại tuyến");
 
     double downSpeed = self.currentDownSpeed;
     double upSpeed = self.currentUpSpeed;
@@ -1907,13 +2196,17 @@ static void executeAction(int actionCode, CompactStatusView *view) {
                           (thermal == 2) ? [UIColor colorWithRed:1.0 green:0.55 blue:0.1 alpha:1.0] :
                                            [UIColor colorWithRed:1.0 green:0.25 blue:0.25 alpha:1.0];
 
-    CGFloat hudW = 280.0;
-    CGFloat hudH = 132.0;
-    CGFloat hudX = (keyWindow.bounds.size.width - hudW) / 2.0;
-    CGFloat hudY = 50.0;
+    CGFloat winW = keyWindow.bounds.size.width;
+    CGFloat hudW = isCurrentDevicePad() ? MIN(320.0, winW - 32.0) : MIN(288.0, winW - 24.0);
+    CGFloat hudH = 136.0;
+    CGFloat hudX = (isCurrentDevicePad() && winW > 600.0) ? (winW - hudW - 18.0) : (winW - hudW) / 2.0;
+    CGFloat hudY = MAX(keyWindow.safeAreaInsets.top, 24.0) + 12.0;
 
     UIVisualEffectView *hud = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterialDark]];
     hud.frame = CGRectMake(hudX, hudY, hudW, hudH);
+    hud.autoresizingMask = (isCurrentDevicePad() && winW > 600.0)
+        ? (UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleBottomMargin)
+        : (UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin);
     hud.layer.cornerRadius = 22.0;
     hud.layer.masksToBounds = YES;
     hud.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
@@ -2020,8 +2313,8 @@ static void executeAction(int actionCode, CompactStatusView *view) {
 - (void)hudActionButtonClicked:(UIButton *)sender {
     triggerHaptic(2);
     int tag = (int)sender.tag;
-    UIWindow *keyWindow = [UIApplication sharedApplication].keyWindow;
-    UIView *hud = [keyWindow viewWithTag:998822];
+    UIWindow *keyWindow = getActiveKeyWindowForView(self);
+    UIView *hud = keyWindow ? [keyWindow viewWithTag:998822] : nil;
     if (hud) {
         [UIView animateWithDuration:0.2 animations:^{
             hud.alpha = 0.0;
@@ -2054,35 +2347,44 @@ static void executeAction(int actionCode, CompactStatusView *view) {
 
 // MARK: - Update Statistics (1-second cycle)
 - (void)updateStats {
-    // Luôn chủ động trích xuất dữ liệu mới nhất từ _UIStatusBar cha
+    // Luôn chủ động trích xuất dữ liệu mới nhất từ STUIStatusBar / _UIStatusBar cha
     UIView *host = self.superview;
-    while (host && ![host isKindOfClass:objc_getClass("_UIStatusBar")] && ![host isKindOfClass:objc_getClass("UIStatusBar")]) {
+    while (host && !isStatusBarHostClassName(NSStringFromClass([host class]))) {
         host = host.superview;
     }
     if (host) {
         updateLiveDataFromStatusBar(host, nil);
     }
 
-    // 0. Cập nhật tỷ lệ phóng to (Scale) thích ứng theo đúng ngữ cảnh hiện tại
-    CGFloat targetScale = getEffectiveIconScale(self.isControlCenter);
+    // 0. Cập nhật tỷ lệ phóng to (Scale) thích ứng theo đúng ngữ cảnh & hướng xoay (Dọc/Ngang)
+    BOOL isLand = isLandscapeForView(self);
+    CGFloat targetScale = getEffectiveIconScale(self.isControlCenter, isLand);
     if (targetScale < 0.2) targetScale = 1.0;
     CGAffineTransform targetTransform = CGAffineTransformMakeScale(targetScale, targetScale);
     if (!CGAffineTransformEqualToTransform(self.transform, targetTransform)) {
         self.transform = targetTransform;
     }
+    CGFloat cs = [UIScreen mainScreen].scale * MAX(targetScale, 1.0f);
+    _topPercentLabel.layer.contentsScale = cs;
+    _centerLabel.layer.contentsScale = cs;
+    _sidePercentLabel.layer.contentsScale = cs;
+    _batteryPercentLabel.layer.contentsScale = cs;
+    _networkSpeedLabel.layer.contentsScale = cs;
+    _ssidLabel.layer.contentsScale = cs;
+    _ramLabel.layer.contentsScale = cs;
 
-    // 0. Trích xuất Pin tức thời (Priority 1: _UIStatusBarData batteryEntry, Priority 2: IOKit, Priority 3: UIDevice)
+    // 0. Trích xuất Pin tức thời (Priority 1: IOKit hardware, Priority 2: STStatusBarData, Priority 3: UIDevice ngoài SpringBoard)
     CGFloat bat = 1.0;
     BOOL charging = NO;
     BOOL lowPower = [NSProcessInfo processInfo].isLowPowerModeEnabled;
 
-    if (g_sbBatteryCapacity >= 0.0) {
+    if (getIOKitBattery(&bat, &charging)) {
+        if (g_sbBatterySaverMode) lowPower = YES;
+    } else if (g_sbBatteryCapacity >= 0.0) {
         bat = g_sbBatteryCapacity;
         charging = g_sbBatteryCharging;
         if (g_sbBatterySaverMode) lowPower = YES;
-    } else if (getIOKitBattery(&bat, &charging)) {
-        // Đọc trực tiếp từ IOKit phần cứng
-    } else {
+    } else if (![[[NSBundle mainBundle] bundleIdentifier] isEqualToString:@"com.apple.springboard"]) {
         [UIDevice currentDevice].batteryMonitoringEnabled = YES;
         float rawLevel = [UIDevice currentDevice].batteryLevel;
         bat = rawLevel < 0 ? 1.0 : (CGFloat)rawLevel;
@@ -2252,7 +2554,7 @@ static void executeAction(int actionCode, CompactStatusView *view) {
         _topPercentLabel.hidden = NO;
         _topPercentLabel.text = [NSString stringWithFormat:@"%d", pct];
         _topPercentLabel.font = [UIFont systemFontOfSize:(pct >= 100 ? 5.8 : 6.6) weight:UIFontWeightBold];
-        _topPercentLabel.frame = CGRectMake(0.0, -1.0, 22.0, 8.5);
+        _topPercentLabel.frame = CGRectMake(0.0, -0.5, 22.0, 8.5);
         _topPercentLabel.textColor = (pct <= 20 && !charging) ? [UIColor colorWithRed:255/255.0 green:59/255.0 blue:48/255.0 alpha:1.0] : activeColor;
     } else {
         _topPercentLabel.hidden = YES;
@@ -2262,6 +2564,7 @@ static void executeAction(int actionCode, CompactStatusView *view) {
     BOOL wifiOn = isWifiActive();
     int wifiBars = getWiFiSignalBars();
     BOOL isAirplane = isAirplaneModeActive();
+    BOOL hasCellular = deviceHasCellularCapability();
     BOOL isNoSim = isNoSIMPresent();
 
     _chargingBoltLayer.hidden = YES;
@@ -2303,7 +2606,7 @@ static void executeAction(int actionCode, CompactStatusView *view) {
         _wifiDotLayer.fillColor = activeColor.CGColor;
         _wifiWave1Layer.strokeColor = (wifiBars >= 1 ? activeColor : inactiveColor).CGColor;
         _wifiWave2Layer.strokeColor = (wifiBars >= 2 ? activeColor : inactiveColor).CGColor;
-    } else { // Không có Wi-Fi (Sử dụng mạng di động hoặc ngoại tuyến)
+    } else { // Không có Wi-Fi (Sử dụng mạng di động hoặc iPad Wi-Fi ngoại tuyến)
         _wifiDotLayer.hidden = YES;
         _wifiWave1Layer.hidden = YES;
         _wifiWave2Layer.hidden = YES;
@@ -2313,6 +2616,18 @@ static void executeAction(int actionCode, CompactStatusView *view) {
             _centerLabel.hidden = YES;
             _airplaneCenterLayer.hidden = NO;
             _airplaneCenterLayer.fillColor = activeColor.CGColor;
+        } else if (!hasCellular) {
+            // iPad Wi-Fi Only khi mất Wi-Fi: hiện tia sét nếu đang sạc hoặc icon Wi-Fi mờ / chữ OFF gọn gàng (không báo No SIM/SOS)
+            if (charging && p_batteryPercentMode != 4 && p_chargingBoltEnabled) {
+                _centerLabel.hidden = YES;
+                _chargingBoltLayer.hidden = NO;
+                _chargingBoltLayer.fillColor = batteryArcColor.CGColor;
+            } else {
+                _centerLabel.hidden = NO;
+                _centerLabel.text = @"OFF";
+                _centerLabel.textColor = inactiveColor;
+                _centerLabel.font = [UIFont systemFontOfSize:5.6 weight:UIFontWeightBold];
+            }
         } else if (isNoSim) {
             // Không có SIM: Tâm Gauge tinh gọn, khe đáy hiển thị icon thẻ SIM gạch chéo
             _centerLabel.hidden = YES;
@@ -2352,7 +2667,7 @@ static void executeAction(int actionCode, CompactStatusView *view) {
         _sidePercentLabel.hidden = YES;
     }
 
-    // 8. Chấm sóng di động, Chế độ máy bay & Không có SIM
+    // 8. Chấm sóng di động / Chấm sóng Wi-Fi (trên iPad Wi-Fi Only), Máy bay & Không có SIM
     if (isAirplane) {
         if (wifiOn) {
             if (_airplaneView.image) {
@@ -2371,6 +2686,27 @@ static void executeAction(int actionCode, CompactStatusView *view) {
         _noSimCardLayer.hidden = YES;
         _noSimSlashLayer.hidden = YES;
         for (CAShapeLayer *dl in _dotLayers) dl.hidden = YES;
+    } else if (!hasCellular) {
+        _airplaneView.hidden = YES;
+        if (_airplaneVectorLayer) _airplaneVectorLayer.hidden = YES;
+        _noSimCardLayer.hidden = YES;
+        _noSimSlashLayer.hidden = YES;
+        int totalDots = (int)_dotLayers.count;
+        if (p_wifiOnlyShowWifiDots) {
+            int litCount = 0;
+            if (wifiOn) {
+                if (wifiBars >= 3) litCount = totalDots;
+                else if (wifiBars == 2) litCount = (totalDots == 5 ? 4 : 3);
+                else if (wifiBars == 1) litCount = 1;
+            }
+            for (int i = 0; i < totalDots; i++) {
+                CAShapeLayer *dot = _dotLayers[i];
+                dot.hidden = NO;
+                dot.fillColor = (i < litCount) ? activeColor.CGColor : inactiveColor.CGColor;
+            }
+        } else {
+            for (CAShapeLayer *dl in _dotLayers) dl.hidden = YES;
+        }
     } else if (isNoSim) {
         _airplaneView.hidden = YES;
         if (_airplaneVectorLayer) _airplaneVectorLayer.hidden = YES;
@@ -2511,8 +2847,13 @@ static void executeAction(int actionCode, CompactStatusView *view) {
             self.bounds = targetBounds;
         }
 
-        if (p_badgeStyle == 0) { // Capsule Kính Mờ
+        if (p_badgeStyle == 0) { // Capsule Kính Mờ (Adaptive Light / Dark Blur chuẩn Solo)
             _blurEffectView.hidden = NO;
+            BOOL wantDarkBlur = !isDarkText;
+            if (_lastDarkBlurMode != wantDarkBlur || !_blurEffectView.effect) {
+                _lastDarkBlurMode = wantDarkBlur;
+                _blurEffectView.effect = [UIBlurEffect effectWithStyle:(wantDarkBlur ? UIBlurEffectStyleSystemUltraThinMaterialDark : UIBlurEffectStyleSystemUltraThinMaterialLight)];
+            }
             _pillContainerView.layer.cornerRadius = 11.0;
             _pillContainerView.layer.borderWidth = 0.5;
             UIColor *bCol = (p_colorMode == 9) ?
@@ -2525,7 +2866,7 @@ static void executeAction(int actionCode, CompactStatusView *view) {
                 _pillContainerView.backgroundColor = [UIColor blackColor];
             } else {
                 _pillContainerView.layer.borderColor = bCol.CGColor;
-                _pillContainerView.backgroundColor = isDark ? [UIColor colorWithWhite:0.9 alpha:0.25] : [UIColor colorWithWhite:0.08 alpha:0.38];
+                _pillContainerView.backgroundColor = isDark ? [UIColor colorWithWhite:0.95 alpha:0.20] : [UIColor colorWithWhite:0.08 alpha:0.35];
             }
         } else { // Minimalist Phẳng
             _blurEffectView.hidden = YES;
@@ -2535,14 +2876,10 @@ static void executeAction(int actionCode, CompactStatusView *view) {
         }
     }
 
-    // 10. Căn toạ độ neo (Anchor Position) với bộ lọc vi dao động (Micro-jitter filter)
+    // 10. Căn toạ độ neo (Anchor Position) thông minh theo hướng Dọc/Ngang & chống tràn mép màn hình
     if (!p_dragModeEnabled && self.superview && self.anchorCenter.x > 0 && self.anchorCenter.y > 0) {
         if (!self.dragPanGesture || (self.dragPanGesture.state != UIGestureRecognizerStateBegan && self.dragPanGesture.state != UIGestureRecognizerStateChanged)) {
-            CGFloat offX = getEffectiveOffsetX(self.isControlCenter);
-            CGFloat offY = getEffectiveOffsetY(self.isControlCenter);
-            CGFloat totalW = _pillContainerView.frame.size.width;
-            if (totalW < 22.0) totalW = 22.0;
-            CGPoint targetCenter = CGPointMake(self.anchorCenter.x + offX + (totalW - 22.0) / 2.0, self.anchorCenter.y + offY);
+            CGPoint targetCenter = CSBComputeTargetCenter(self, self.superview, self.isControlCenter, isLand, targetScale);
             if (fabs(self.center.x - targetCenter.x) > 0.5 || fabs(self.center.y - targetCenter.y) > 0.5) {
                 self.center = targetCenter;
             }
@@ -2596,6 +2933,9 @@ static void openGaugeColorPicker(id self, SEL _cmd, id sender) {
         picker.title = @"Chọn Màu Vòng Đo";
         picker.supportsAlpha = NO;
         picker.selectedColor = [UIColor colorWithRed:p_customGaugeR green:p_customGaugeG blue:p_customGaugeB alpha:1.0];
+        if (isCurrentDevicePad()) {
+            picker.modalPresentationStyle = UIModalPresentationFormSheet;
+        }
         CSBColorPickerDelegate *del = [[CSBColorPickerDelegate alloc] initWithKind:0 parentController:self];
         picker.delegate = del;
         objc_setAssociatedObject(picker, "csb_del", del, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -2609,6 +2949,9 @@ static void openAccentColorPicker(id self, SEL _cmd, id sender) {
         picker.title = @"Chọn Màu Tốc Độ / Điểm Nhấn";
         picker.supportsAlpha = NO;
         picker.selectedColor = [UIColor colorWithRed:p_customAccentR green:p_customAccentG blue:p_customAccentB alpha:1.0];
+        if (isCurrentDevicePad()) {
+            picker.modalPresentationStyle = UIModalPresentationFormSheet;
+        }
         CSBColorPickerDelegate *del = [[CSBColorPickerDelegate alloc] initWithKind:1 parentController:self];
         picker.delegate = del;
         objc_setAssociatedObject(picker, "csb_del", del, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -2708,10 +3051,17 @@ static void handlePreviewReloadNotification(CFNotificationCenterRef center, void
 
     loadPrefs();
 
-    // 1. Model Segmented Control
-    NSArray *items = @[@"🏝️ Dynamic Island", @"📱 Tai thỏ", @"🔲 Cổ điển"];
+    // 1. Model Segmented Control (Tích hợp iPad Dọc / Ngang)
+    NSArray *items = @[@"📱 iPad Dọc", @"💻 iPad Ngang", @"🏝️ Island", @"🔲 Cổ điển"];
     _modelSegment = [[UISegmentedControl alloc] initWithItems:items];
-    int selIdx = (p_deviceModel >= 1 && p_deviceModel <= 3) ? (p_deviceModel - 1) : 0;
+    int selIdx = 0;
+    if (p_deviceModel >= 1 && p_deviceModel <= 4) {
+        selIdx = p_deviceModel - 1;
+    } else if (isCurrentDevicePad()) {
+        selIdx = isLandscapeForView(self) ? 1 : 0;
+    } else {
+        selIdx = 2;
+    }
     _modelSegment.selectedSegmentIndex = selIdx;
     [_modelSegment addTarget:self action:@selector(modelChanged:) forControlEvents:UIControlEventValueChanged];
     [self.contentView addSubview:_modelSegment];
@@ -2727,8 +3077,8 @@ static void handlePreviewReloadNotification(CFNotificationCenterRef center, void
     [self.contentView addSubview:_bezelView];
 
     // Clock
-    _clockLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, 45, 18)];
-    _clockLabel.text = @"9:41";
+    _clockLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, 160, 18)];
+    _clockLabel.text = (selIdx <= 1) ? @"9:41  Th 6, 4 thg 12" : @"9:41";
     _clockLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightBold];
     _clockLabel.textColor = [UIColor whiteColor];
     [_bezelView addSubview:_clockLabel];
@@ -2763,14 +3113,15 @@ static void handlePreviewReloadNotification(CFNotificationCenterRef center, void
     _coordLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightMedium];
     _coordLabel.textColor = [UIColor colorWithRed:0.20 green:0.85 blue:0.50 alpha:1.0];
     _coordLabel.textAlignment = NSTextAlignmentCenter;
-    _coordLabel.text = [NSString stringWithFormat:@"📍 Toạ độ: X: %+.0f | Y: %+.0f (Kéo để chỉnh)", p_offsetX, p_offsetY];
+    BOOL editLand = (selIdx == 1 && p_separatePortraitLandscape);
+    _coordLabel.text = [NSString stringWithFormat:@"📍 %@: X: %+.0f | Y: %+.0f (Kéo để chỉnh)", editLand ? @"Ngang" : @"Dọc/Chung", editLand ? p_landscapeOffsetX : p_offsetX, editLand ? p_landscapeOffsetY : p_offsetY];
     [_bezelView addSubview:_coordLabel];
 
     // 3. Preset Buttons
     _btn1 = [self makeButtonWithTitle:@"🎯 Gốc phải" tag:101];
-    _btn2 = [self makeButtonWithTitle:@"📍 Cạnh Đảo" tag:102];
-    _btn3 = [self makeButtonWithTitle:@"◀️ Góc trái" tag:103];
-    _btn4 = [self makeButtonWithTitle:@"⏬ Hạ thấp" tag:104];
+    _btn2 = [self makeButtonWithTitle:@"📍 Giữa thanh" tag:102];
+    _btn3 = [self makeButtonWithTitle:@"◀️ Cạnh trái" tag:103];
+    _btn4 = [self makeButtonWithTitle:@"🔄 Mặc định" tag:104];
     [self.contentView addSubview:_btn1];
     [self.contentView addSubview:_btn2];
     [self.contentView addSubview:_btn3];
@@ -2820,7 +3171,12 @@ static void handlePreviewReloadNotification(CFNotificationCenterRef center, void
 
     CGFloat bW = _bezelView.bounds.size.width;
     _stockAnchorView.frame = CGRectMake(bW - 40, 10, 24, 24);
-    _gaugePreview.center = CGPointMake(_stockAnchorView.center.x + p_offsetX, _stockAnchorView.center.y + p_offsetY);
+    BOOL editLand = (_modelSegment.selectedSegmentIndex == 1 && p_separatePortraitLandscape);
+    CGFloat curX = editLand ? p_landscapeOffsetX : p_offsetX;
+    CGFloat curY = editLand ? p_landscapeOffsetY : p_offsetY;
+    CGFloat clampedX = MAX(-(bW - 60), MIN(16, curX));
+    CGFloat clampedY = MAX(-6, MIN(44, curY));
+    _gaugePreview.center = CGPointMake(_stockAnchorView.center.x + clampedX, _stockAnchorView.center.y + clampedY);
     _coordLabel.frame = CGRectMake(10, 66, bW - 20, 16);
 
     [self updateModelDisplay];
@@ -2839,21 +3195,26 @@ static void handlePreviewReloadNotification(CFNotificationCenterRef center, void
 - (void)updateModelDisplay {
     CGFloat bW = _bezelView.bounds.size.width;
     NSInteger seg = _modelSegment.selectedSegmentIndex;
-    if (seg == 0) { // Dynamic Island
+    if (seg == 0 || seg == 1) { // iPad Portrait / Landscape
+        _islandNotchView.hidden = YES;
+        _clockLabel.text = @"9:41  Th 6, 4 thg 12";
+        BOOL editLand = (seg == 1 && p_separatePortraitLandscape);
+        CGFloat curX = editLand ? p_landscapeOffsetX : p_offsetX;
+        CGFloat curY = editLand ? p_landscapeOffsetY : p_offsetY;
+        CGFloat clampedX = MAX(-(bW - 60), MIN(16, curX));
+        CGFloat clampedY = MAX(-6, MIN(44, curY));
+        _gaugePreview.center = CGPointMake(_stockAnchorView.center.x + clampedX, _stockAnchorView.center.y + clampedY);
+        _coordLabel.text = [NSString stringWithFormat:@"📍 %@: X: %+.0f | Y: %+.0f (Kéo để chỉnh)", editLand ? @"Ngang" : @"Dọc", curX, curY];
+    } else if (seg == 2) { // Dynamic Island
+        _clockLabel.text = @"9:41";
         _islandNotchView.hidden = NO;
         _islandNotchView.frame = CGRectMake((bW - 84) / 2.0, 10, 84, 20);
         _islandNotchView.layer.cornerRadius = 10;
         _speakerHole.hidden = NO;
         _speakerHole.frame = CGRectMake(64, 5, 10, 10);
         _speakerHole.layer.cornerRadius = 5;
-    } else if (seg == 1) { // Notch
-        _islandNotchView.hidden = NO;
-        _islandNotchView.frame = CGRectMake((bW - 120) / 2.0, 0, 120, 22);
-        _islandNotchView.layer.cornerRadius = 7;
-        _speakerHole.hidden = NO;
-        _speakerHole.frame = CGRectMake((120 - 34) / 2.0, 4, 34, 4);
-        _speakerHole.layer.cornerRadius = 2;
     } else { // Classic
+        _clockLabel.text = @"9:41";
         _islandNotchView.hidden = YES;
     }
 }
@@ -2881,34 +3242,61 @@ static void handlePreviewReloadNotification(CFNotificationCenterRef center, void
 
     CGFloat curX = _gaugePreview.center.x - _stockAnchorView.center.x;
     CGFloat curY = _gaugePreview.center.y - _stockAnchorView.center.y;
+    BOOL editLand = (_modelSegment.selectedSegmentIndex == 1 && p_separatePortraitLandscape);
 
-    _coordLabel.text = [NSString stringWithFormat:@"📍 Toạ độ: X: %+.0f | Y: %+.0f (Kéo để chỉnh)", curX, curY];
+    _coordLabel.text = [NSString stringWithFormat:@"📍 %@: X: %+.0f | Y: %+.0f (Kéo để chỉnh)", editLand ? @"Ngang" : @"Dọc/Chung", curX, curY];
 
     if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
-        p_offsetX = curX;
-        p_offsetY = curY;
-        savePreferenceNumber(@"offsetX", @(curX));
-        savePreferenceNumber(@"offsetY", @(curY));
+        if (editLand) {
+            p_landscapeOffsetX = curX;
+            p_landscapeOffsetY = curY;
+            savePreferenceNumber(@"landscapeOffsetX", @(curX));
+            savePreferenceNumber(@"landscapeOffsetY", @(curY));
+        } else {
+            p_offsetX = curX;
+            p_offsetY = curY;
+            savePreferenceNumber(@"offsetX", @(curX));
+            savePreferenceNumber(@"offsetY", @(curY));
+        }
         triggerHaptic(1);
     }
 }
 
 - (void)presetTapped:(UIButton *)btn {
+    CGFloat bW = _bezelView.bounds.size.width;
+    if (bW < 100) bW = 320.0;
+    BOOL editLand = (_modelSegment.selectedSegmentIndex == 1 && p_separatePortraitLandscape);
     CGFloat newX = 0, newY = 0;
     if (btn.tag == 101) { newX = 0; newY = 0; }
-    else if (btn.tag == 102) { newX = -55; newY = 0; }
-    else if (btn.tag == 103) { newX = -240; newY = 0; }
-    else if (btn.tag == 104) { newX = 0; newY = 16; }
+    else if (btn.tag == 102) { newX = -round(bW * 0.44); newY = 0; }
+    else if (btn.tag == 103) { newX = -round(bW * 0.62); newY = 0; }
+    else if (btn.tag == 104) { newX = 0; newY = 0; }
 
+    CGFloat clampedX = MAX(-(bW - 60), MIN(16, newX));
     [UIView animateWithDuration:0.25 animations:^{
-        self.gaugePreview.center = CGPointMake(self.stockAnchorView.center.x + newX, self.stockAnchorView.center.y + newY);
+        self.gaugePreview.center = CGPointMake(self.stockAnchorView.center.x + clampedX, self.stockAnchorView.center.y + newY);
     }];
-    _coordLabel.text = [NSString stringWithFormat:@"📍 Toạ độ: X: %+.0f | Y: %+.0f (Kéo để chỉnh)", newX, newY];
+    _coordLabel.text = [NSString stringWithFormat:@"📍 %@: X: %+.0f | Y: %+.0f (Kéo để chỉnh)", editLand ? @"Ngang" : @"Dọc/Chung", newX, newY];
 
-    p_offsetX = newX;
-    p_offsetY = newY;
-    savePreferenceNumber(@"offsetX", @(newX));
-    savePreferenceNumber(@"offsetY", @(newY));
+    if (editLand) {
+        p_landscapeOffsetX = newX;
+        p_landscapeOffsetY = newY;
+        savePreferenceNumber(@"landscapeOffsetX", @(newX));
+        savePreferenceNumber(@"landscapeOffsetY", @(newY));
+        if (btn.tag == 104) {
+            p_landscapeIconScale = 1.0;
+            savePreferenceNumber(@"landscapeIconScale", @(1.0));
+        }
+    } else {
+        p_offsetX = newX;
+        p_offsetY = newY;
+        savePreferenceNumber(@"offsetX", @(newX));
+        savePreferenceNumber(@"offsetY", @(newY));
+        if (btn.tag == 104) {
+            p_iconScale = 1.0;
+            savePreferenceNumber(@"iconScale", @(1.0));
+        }
+    }
     triggerHaptic(2);
 }
 
@@ -2919,8 +3307,13 @@ static void handlePreviewReloadNotification(CFNotificationCenterRef center, void
 
 - (void)syncFromPrefs {
     loadPrefs();
-    _gaugePreview.center = CGPointMake(_stockAnchorView.center.x + p_offsetX, _stockAnchorView.center.y + p_offsetY);
-    _coordLabel.text = [NSString stringWithFormat:@"📍 Toạ độ: X: %+.0f | Y: %+.0f (Kéo để chỉnh)", p_offsetX, p_offsetY];
+    CGFloat bW = _bezelView.bounds.size.width;
+    BOOL editLand = (_modelSegment.selectedSegmentIndex == 1 && p_separatePortraitLandscape);
+    CGFloat curX = editLand ? p_landscapeOffsetX : p_offsetX;
+    CGFloat curY = editLand ? p_landscapeOffsetY : p_offsetY;
+    CGFloat clampedX = (bW > 60) ? MAX(-(bW - 60), MIN(16, curX)) : curX;
+    _gaugePreview.center = CGPointMake(_stockAnchorView.center.x + clampedX, _stockAnchorView.center.y + curY);
+    _coordLabel.text = [NSString stringWithFormat:@"📍 %@: X: %+.0f | Y: %+.0f (Kéo để chỉnh)", editLand ? @"Ngang" : @"Dọc/Chung", curX, curY];
     [_gaugePreview applyPreferences];
     [_gaugePreview updateStats];
 }
@@ -2976,6 +3369,25 @@ static void handlePreviewReloadNotification(CFNotificationCenterRef center, void
 @end
 
 // MARK: - Stock Status Bar Item Hiding Helpers
+static const void *kCSBViewKey = &kCSBViewKey;
+static const void *kCSBMineHidden = &kCSBMineHidden;
+
+static inline BOOL isControlCenterView(UIView *view) {
+    UIView *v = view;
+    while (v) {
+        NSString *cn = NSStringFromClass([v class]);
+        if ([cn containsString:@"CCUI"] || [cn containsString:@"ControlCenter"]) {
+            return YES;
+        }
+        if ([v isKindOfClass:[UIWindow class]]) {
+            if ([cn containsString:@"ControlCenter"]) return YES;
+            break;
+        }
+        v = v.superview;
+    }
+    return NO;
+}
+
 static inline BOOL shouldHideStatusBarImageView(UIImageView *self) {
     if (!p_enabled) return NO;
 
@@ -2996,24 +3408,41 @@ static inline BOOL shouldHideStatusBarImageView(UIImageView *self) {
 }
 
 static inline void checkAndApplyImageVisibility(UIImageView *self) {
-    if (!p_enabled) return;
+    if (!p_enabled) {
+        if (objc_getAssociatedObject(self, kCSBMineHidden)) {
+            self.hidden = NO;
+            self.alpha = 1.0;
+            objc_setAssociatedObject(self, kCSBMineHidden, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return;
+    }
     if (shouldHideStatusBarImageView(self)) {
         self.hidden = YES;
         self.alpha = 0.0;
+        objc_setAssociatedObject(self, kCSBMineHidden, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if (objc_getAssociatedObject(self, kCSBMineHidden)) {
+        self.hidden = NO;
+        self.alpha = 1.0;
+        objc_setAssociatedObject(self, kCSBMineHidden, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 }
 
 static inline BOOL shouldHideStatusBarStringView(UIView *self, NSString *text) {
     if (!p_enabled || !text || text.length == 0) return NO;
 
+    NSString *allInfo = [NSString stringWithFormat:@"%@ %@", [self description], self.superview ? [self.superview description] : @""].lowercaseString;
+
     if (p_hideStockBatteryPercent && [text containsString:@"%"]) {
         return YES;
     }
-    if (p_hideStockTime && [text containsString:@":"]) {
+    if (p_hideStockTime && ([text containsString:@":"] || ([allInfo containsString:@"time"] && ![allInfo containsString:@"date"]))) {
+        return YES;
+    }
+    if (p_hideStockDate && [allInfo containsString:@"date"]) {
         return YES;
     }
     if (p_hideStockCarrier) {
-        if (![text containsString:@"%"] && ![text containsString:@":"]) {
+        if (![text containsString:@"%"] && ![text containsString:@":"] && ![allInfo containsString:@"date"] && ![allInfo containsString:@"time"]) {
             NSString *trimmed = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
             static NSSet *netTypes = nil;
             static dispatch_once_t onceToken;
@@ -3021,8 +3450,7 @@ static inline BOOL shouldHideStatusBarStringView(UIView *self, NSString *text) {
                 netTypes = [NSSet setWithObjects:@"LTE", @"4G", @"5G", @"3G", @"E", @"GPRS", @"1X", @"SOS", @"5G+", @"5G UW", @"5G UC", nil];
             });
             if (![netTypes containsObject:trimmed.uppercaseString]) {
-                NSString *allInfo = [NSString stringWithFormat:@"%@ %@", [self description], self.superview ? [self.superview description] : @""].lowercaseString;
-                if ([allInfo containsString:@"service"] || [allInfo containsString:@"carrier"] || [allInfo containsString:@"cellular"] || [allInfo containsString:@"telephony"] || trimmed.length > 2) {
+                if ([allInfo containsString:@"service"] || [allInfo containsString:@"carrier"] || [allInfo containsString:@"cellular"] || [allInfo containsString:@"telephony"]) {
                     return YES;
                 }
             }
@@ -3031,102 +3459,234 @@ static inline BOOL shouldHideStatusBarStringView(UIView *self, NSString *text) {
     return NO;
 }
 
-// MARK: - Hooks for SpringBoard Status Bar Items
+// MARK: - Unified Status Bar Walker & Layout (STUIStatusBar + _UIStatusBar, iPadOS 18 + Solo Pattern)
+static BOOL CSBIsRightClusterGlyph(NSString *cn) {
+    return ([cn containsString:@"Battery"] ||
+            [cn containsString:@"Wifi"] ||
+            [cn containsString:@"Cellular"] ||
+            [cn containsString:@"Signal"] ||
+            [cn containsString:@"Airplane"]);
+}
 
-static inline BOOL isControlCenterView(UIView *view) {
-    UIView *v = view;
-    while (v) {
-        NSString *cn = NSStringFromClass([v class]);
-        if ([cn containsString:@"CCUI"] || [cn containsString:@"ControlCenter"]) {
-            return YES;
+static BOOL CSBStatusPrefix(NSString *cn) {
+    return ([cn hasPrefix:@"STUIStatusBar"] ||
+            [cn hasPrefix:@"_STUIStatusBar"] ||
+            [cn hasPrefix:@"_UIStatusBar"] ||
+            [cn hasPrefix:@"UIStatusBar"] ||
+            [cn isEqualToString:@"_UIBatteryView"]);
+}
+
+static void CSBWalkStatusBar(UIView *view, UIView *host, UIView *custom, CGFloat rightEdgeX, BOOL isCC,
+                             CGRect *cluster, CGRect *battRect, BOOL *wifiVisible, BOOL *cellVisible, BOOL *anyVisible,
+                             UIColor *__strong *sigColor, UIColor *__strong *lblColor) {
+    for (UIView *sub in view.subviews) {
+        if (sub == custom || [sub isKindOfClass:[CompactStatusView class]]) continue;
+        NSString *cn = NSStringFromClass([sub class]);
+
+        if ([cn containsString:@"SignalView"]) {
+            @try { UIColor *c = [sub valueForKey:@"activeColor"]; if (c) *sigColor = c; } @catch (__unused id e) {}
         }
-        if ([v isKindOfClass:[UIWindow class]]) {
-            if ([cn containsString:@"ControlCenter"]) return YES;
-            break;
+        if ([sub isKindOfClass:[UILabel class]] && [cn containsString:@"String"]) {
+            UIColor *c = ((UILabel *)sub).textColor;
+            if (c) *lblColor = c;
         }
-        v = v.superview;
+
+        CGRect r = [sub.superview convertRect:sub.frame toView:host];
+        BOOL rightRegion = (CGRectGetMidX(r) > rightEdgeX);
+        BOOL mine = (objc_getAssociatedObject(sub, kCSBMineHidden) != nil);
+
+        BOOL isBattery = [cn containsString:@"Battery"];
+        BOOL isWifi = [cn containsString:@"Wifi"];
+        BOOL isCell = ([cn containsString:@"Cellular"] || [cn containsString:@"Signal"]);
+        BOOL isAirplane = [cn containsString:@"Airplane"];
+        BOOL isPercentLbl = (rightRegion && ([cn containsString:@"String"] || [sub isKindOfClass:[UILabel class]]) &&
+                             [sub respondsToSelector:@selector(text)] && [[sub performSelector:@selector(text)] containsString:@"%"]);
+
+        BOOL isClusterGlyph = CSBIsRightClusterGlyph(cn) || isPercentLbl ||
+                              (sub.subviews.count == 0 && rightRegion && CSBStatusPrefix(cn) && r.size.width > 1.0f);
+
+        BOOL shouldHide = NO;
+        if (p_enabled) {
+            if (isBattery) shouldHide = isCC ? p_ccHideStockBattery : p_hideStockBattery;
+            else if (isPercentLbl) shouldHide = p_hideStockBatteryPercent;
+            else if (isWifi) shouldHide = p_hideStockWifi;
+            else if (isCell) shouldHide = p_hideStockCellular;
+            else if (isAirplane) shouldHide = p_hideStockAirplane;
+            else if ([sub isKindOfClass:[UIImageView class]]) shouldHide = shouldHideStatusBarImageView((UIImageView *)sub);
+            else if ([sub respondsToSelector:@selector(text)] && ([cn containsString:@"String"] || [sub isKindOfClass:[UILabel class]])) {
+                shouldHide = shouldHideStatusBarStringView(sub, [sub performSelector:@selector(text)]);
+            }
+        }
+
+        if (isClusterGlyph) {
+            BOOL wasVisible = (!sub.hidden && sub.alpha > 0.02f) || mine;
+            if (wasVisible && r.size.width > 0.5f && r.size.height > 0.5f) {
+                *anyVisible = YES;
+                if (isWifi && !shouldHide) *wifiVisible = YES;
+                if (isCell && !shouldHide) *cellVisible = YES;
+                *cluster = CGRectIsNull(*cluster) ? r : CGRectUnion(*cluster, r);
+                if (isBattery && r.size.height > 1.0f) {
+                    if (CGRectIsNull(*battRect) || r.size.height < battRect->size.height) *battRect = r;
+                }
+            }
+        }
+
+        if (shouldHide) {
+            sub.hidden = YES;
+            sub.alpha = 0.0;
+            objc_setAssociatedObject(sub, kCSBMineHidden, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        } else if (mine) {
+            sub.hidden = NO;
+            sub.alpha = 1.0;
+            objc_setAssociatedObject(sub, kCSBMineHidden, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+
+        CSBWalkStatusBar(sub, host, custom, rightEdgeX, isCC, cluster, battRect, wifiVisible, cellVisible, anyVisible, sigColor, lblColor);
     }
-    return NO;
+}
+
+static void CSBLayoutHostStatusBar(UIView *statusBar) {
+    if (!statusBar) return;
+    @try {
+        UIView *host = statusBar;
+        if ([statusBar respondsToSelector:@selector(foregroundView)]) {
+            UIView *fg = [statusBar valueForKey:@"foregroundView"];
+            if (fg) host = fg;
+        }
+
+        updateLiveDataFromStatusBar(statusBar, nil);
+
+        BOOL isCC = isControlCenterView(statusBar);
+        CompactStatusView *custom = objc_getAssociatedObject(statusBar, kCSBViewKey);
+        if (!custom) {
+            custom = (CompactStatusView *)[host viewWithTag:998811];
+        }
+        if (!custom) {
+            custom = [[CompactStatusView alloc] initWithFrame:CGRectMake(0, 0, 22.0, 22.0)];
+            custom.tag = 998811;
+            objc_setAssociatedObject(statusBar, kCSBViewKey, custom, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [host addSubview:custom];
+        } else {
+            objc_setAssociatedObject(statusBar, kCSBViewKey, custom, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (custom.superview != host) {
+                [custom removeFromSuperview];
+                [host addSubview:custom];
+            }
+        }
+
+        CSBRegisterStatusView(custom);
+        custom.isControlCenter = isCC;
+        if (isCC) g_activeCCStatusView = custom;
+        else g_activeStatusView = custom;
+
+        CGRect cluster = CGRectNull;
+        CGRect battRect = CGRectNull;
+        BOOL wifiVisible = NO;
+        BOOL cellVisible = NO;
+        BOOL anyVisible = NO;
+        UIColor *sigColor = nil;
+        UIColor *lblColor = nil;
+        CGFloat rightEdgeX = host.bounds.size.width * (isCC ? 0.15f : 0.40f);
+        CSBWalkStatusBar(host, host, custom, rightEdgeX, isCC, &cluster, &battRect, &wifiVisible, &cellVisible, &anyVisible, &sigColor, &lblColor);
+
+        BOOL show = p_enabled && !(isCC && !p_ccEnabled) && anyVisible &&
+                    statusBar.window != nil && !statusBar.window.hidden &&
+                    !statusBar.hidden && statusBar.alpha > 0.02f &&
+                    host.bounds.size.width > 40.0f;
+
+        custom.hidden = !show;
+        if (!show) return;
+
+        // Adaptive color from SignalView / StringView / STUIStatusBar foregroundColor
+        UIColor *extracted = sigColor ?: lblColor;
+        if (!extracted && [statusBar respondsToSelector:@selector(foregroundColor)]) {
+            @try { extracted = [statusBar valueForKey:@"foregroundColor"]; } @catch (__unused id e) {}
+        }
+        if (!extracted && statusBar.tintColor) {
+            extracted = statusBar.tintColor;
+        }
+        if (extracted) {
+            custom.adaptiveTintColor = extracted;
+        }
+
+        // Compute anchor (cluster-right aligned when Solo cluster hiding is active, else battery mid)
+        CGFloat anchorY = (!CGRectIsNull(battRect)) ? CGRectGetMidY(battRect)
+                        : (!CGRectIsNull(cluster) ? CGRectGetMidY(cluster) : host.bounds.size.height * 0.5f);
+        CGFloat anchorX = host.bounds.size.width - 21.0f;
+        if (!CGRectIsNull(cluster) && p_soloClusterAnchor && !wifiVisible && !cellVisible) {
+            anchorX = CGRectGetMaxX(cluster) - 11.0f;
+        } else if (!CGRectIsNull(battRect)) {
+            anchorX = CGRectGetMidX(battRect);
+        } else if (!CGRectIsNull(cluster)) {
+            anchorX = CGRectGetMaxX(cluster) - 11.0f;
+        }
+
+        if (anchorX > 0 && anchorY > 0) {
+            custom.anchorCenter = CGPointMake(anchorX, anchorY);
+        }
+
+        BOOL isLand = isLandscapeForView(statusBar);
+        CGFloat targetScale = getEffectiveIconScale(isCC, isLand);
+        if (targetScale < 0.2) targetScale = 1.0;
+        CGAffineTransform targetTransform = CGAffineTransformMakeScale(targetScale, targetScale);
+        if (!CGAffineTransformEqualToTransform(custom.transform, targetTransform)) {
+            custom.transform = targetTransform;
+        }
+
+        host.userInteractionEnabled = YES;
+        host.clipsToBounds = NO;
+        statusBar.userInteractionEnabled = YES;
+        statusBar.clipsToBounds = NO;
+        UIView *p = statusBar.superview;
+        while (p) {
+            p.clipsToBounds = NO;
+            if ([p isKindOfClass:[UIWindow class]]) break;
+            p.userInteractionEnabled = YES;
+            p = p.superview;
+        }
+
+        [host bringSubviewToFront:custom];
+
+        if (!p_dragModeEnabled && (!custom.dragPanGesture || (custom.dragPanGesture.state != UIGestureRecognizerStateBegan && custom.dragPanGesture.state != UIGestureRecognizerStateChanged))) {
+            CGPoint targetCenter = CSBComputeTargetCenter(custom, host, isCC, isLand, targetScale);
+            if (fabs(custom.center.x - targetCenter.x) > 0.5 || fabs(custom.center.y - targetCenter.y) > 0.5) {
+                custom.center = targetCenter;
+            }
+        } else if (p_dragModeEnabled && custom.center.x <= 11.0 && custom.center.y <= 11.0 && custom.anchorCenter.x > 0) {
+            custom.center = CSBComputeTargetCenter(custom, host, isCC, isLand, targetScale);
+        }
+
+        [custom applyPreferences];
+        [custom updateStats];
+    } @catch (__unused NSException *ex) {}
 }
 
 static void updateCustomViewPosition(CompactStatusView *custom, UIView *stockBattery, UIView *container, BOOL isCC) {
     if (!custom || !stockBattery || !container) return;
-
-    // Bộ lọc chống giật: Bỏ qua khi view chưa vào window hoặc đang trong frame chuyển cảnh bất thường
-    if (!stockBattery.window || stockBattery.bounds.size.width < 10.0 || stockBattery.bounds.size.height < 5.0) {
-        return;
-    }
+    if (!stockBattery.window || stockBattery.bounds.size.width < 10.0 || stockBattery.bounds.size.height < 5.0) return;
 
     CGRect rectInContainer = [stockBattery convertRect:stockBattery.bounds toView:container];
     CGFloat containerW = container.bounds.size.width;
-
-    // Battery view trong thanh trạng thái luôn nằm ở nửa phải màn hình và y ở đỉnh.
-    // Đối với Control Center: mở rộng giới hạn toạ độ để không bao giờ bị loại bỏ sai vị trí
     CGFloat maxOriginY = isCC ? 300.0 : 80.0;
     CGFloat minOriginXRatio = isCC ? 0.15 : 0.40;
     if (containerW > 50.0 && (rectInContainer.origin.x < containerW * minOriginXRatio || rectInContainer.origin.y > maxOriginY || rectInContainer.origin.y < -50.0)) {
         return;
     }
 
-    // Trích xuất dữ liệu thật từ STUIStatusBar / _UIStatusBar
     UIView *hostBar = container;
-    while (hostBar && ![hostBar isKindOfClass:[UIWindow class]]) {
-        if ([hostBar respondsToSelector:@selector(currentData)] || [hostBar respondsToSelector:@selector(currentAggregatedData)]) {
-            break;
-        }
+    while (hostBar && !isStatusBarHostClassName(NSStringFromClass([hostBar class]))) {
+        if ([hostBar respondsToSelector:@selector(currentData)] || [hostBar respondsToSelector:@selector(currentAggregatedData)]) break;
         hostBar = hostBar.superview;
     }
-    if (hostBar) {
-        updateLiveDataFromStatusBar(hostBar, nil);
-    }
-
-    // Tự động nhận diện màu chữ/màu icon thanh trạng thái hệ thống (STUIStatusBar foregroundColor / SignalView activeColor)
-    UIColor *extracted = nil;
-    if ([container respondsToSelector:@selector(foregroundColor)]) {
-        @try { extracted = [container valueForKey:@"foregroundColor"]; } @catch (__unused id e) {}
-    }
-    if (!extracted) {
-        for (UIView *sub in container.subviews) {
-            NSString *cn = NSStringFromClass([sub class]);
-            if ([cn containsString:@"SignalView"]) {
-                @try { UIColor *c = [sub valueForKey:@"activeColor"]; if (c) { extracted = c; break; } } @catch (__unused id e) {}
-            }
-            if ([sub isKindOfClass:[UILabel class]] && [cn containsString:@"String"]) {
-                extracted = ((UILabel *)sub).textColor;
-                if (extracted) break;
-            }
-        }
-    }
-    if (!extracted && stockBattery) {
-        if ([stockBattery respondsToSelector:@selector(bodyColor)]) {
-            @try { extracted = [stockBattery valueForKey:@"bodyColor"]; } @catch (__unused id e) {}
-        }
-        if (!extracted && [stockBattery respondsToSelector:@selector(fillColor)]) {
-            @try { extracted = [stockBattery valueForKey:@"fillColor"]; } @catch (__unused id e) {}
-        }
-        if (!extracted && stockBattery.tintColor) {
-            extracted = stockBattery.tintColor;
-        }
-    }
-    if (!extracted && hostBar) {
-        if ([hostBar respondsToSelector:@selector(foregroundColor)]) {
-            @try { extracted = [hostBar valueForKey:@"foregroundColor"]; } @catch (__unused id e) {}
-        }
-        if (!extracted && hostBar.tintColor) {
-            extracted = hostBar.tintColor;
-        }
-    }
-    if (extracted) {
-        custom.adaptiveTintColor = extracted;
-    }
+    if (hostBar) updateLiveDataFromStatusBar(hostBar, nil);
 
     CGPoint centerInContainer = CGPointMake(CGRectGetMidX(rectInContainer), CGRectGetMidY(rectInContainer));
     if (centerInContainer.x > 0 && centerInContainer.y > 0) {
         custom.anchorCenter = centerInContainer;
     }
 
-    // Cập nhật tỷ lệ phóng to (Scale) ngay tức thì theo đúng ngữ cảnh hiện tại
-    CGFloat targetScale = getEffectiveIconScale(isCC);
+    BOOL isLand = isLandscapeForView(container);
+    CGFloat targetScale = getEffectiveIconScale(isCC, isLand);
     if (targetScale < 0.2) targetScale = 1.0;
     CGAffineTransform targetTransform = CGAffineTransformMakeScale(targetScale, targetScale);
     if (!CGAffineTransformEqualToTransform(custom.transform, targetTransform)) {
@@ -3135,270 +3695,274 @@ static void updateCustomViewPosition(CompactStatusView *custom, UIView *stockBat
 
     if (p_dragModeEnabled) {
         if (custom.center.x <= 11.0 && custom.center.y <= 11.0 && custom.anchorCenter.x > 0) {
-            CGFloat offX = getEffectiveOffsetX(isCC);
-            CGFloat offY = getEffectiveOffsetY(isCC);
-            CGFloat totalW = custom.pillContainerView.frame.size.width;
-            if (totalW < 22.0) totalW = 22.0;
-            custom.center = CGPointMake(custom.anchorCenter.x + offX + (totalW - 22.0) / 2.0, custom.anchorCenter.y + offY);
+            custom.center = CSBComputeTargetCenter(custom, container, isCC, isLand, targetScale);
         }
         return;
     }
-
     if (custom.dragPanGesture && (custom.dragPanGesture.state == UIGestureRecognizerStateBegan || custom.dragPanGesture.state == UIGestureRecognizerStateChanged)) {
         return;
     }
-
-    CGFloat offX = getEffectiveOffsetX(isCC);
-    CGFloat offY = getEffectiveOffsetY(isCC);
-    CGFloat totalW = custom.pillContainerView.frame.size.width;
-    if (totalW < 22.0) totalW = 22.0;
-
-    CGPoint targetCenter = CGPointMake(custom.anchorCenter.x + offX + (totalW - 22.0) / 2.0, custom.anchorCenter.y + offY);
+    CGPoint targetCenter = CSBComputeTargetCenter(custom, container, isCC, isLand, targetScale);
     if (fabs(custom.center.x - targetCenter.x) > 0.5 || fabs(custom.center.y - targetCenter.y) > 0.5) {
         custom.center = targetCenter;
     }
 }
 
+// MARK: - Per-Class Method Hooks (Zero cross-class IMP collision)
+static UIView *CSBFindHostStatusBar(UIView *v) {
+    UIView *cur = v;
+    while (cur && ![cur isKindOfClass:[UIWindow class]]) {
+        if (isStatusBarHostClassName(NSStringFromClass([cur class]))) return cur;
+        cur = cur.superview;
+    }
+    return nil;
+}
+
 static void (*orig_battery_didMoveToWindow)(UIView *, SEL) = NULL;
 static void hooked_battery_didMoveToWindow(UIView *self, SEL _cmd) {
-    if (orig_battery_didMoveToWindow) {
-        orig_battery_didMoveToWindow(self, _cmd);
+    if (orig_battery_didMoveToWindow) orig_battery_didMoveToWindow(self, _cmd);
+    if (!self.window) return;
+
+    UIView *hostBar = CSBFindHostStatusBar(self);
+    if (hostBar) {
+        [hostBar setNeedsLayout];
+        return;
     }
-    if (!self.window || !p_enabled) return;
+    if (!p_enabled) return;
 
     BOOL isCC = isControlCenterView(self);
     BOOL hideStock = isCC ? p_ccHideStockBattery : p_hideStockBattery;
-    if (hideStock) {
-        self.hidden = YES;
-        self.alpha = 0.0;
-    } else {
-        self.hidden = NO;
-        self.alpha = 1.0;
-    }
-
+    self.hidden = hideStock;
+    self.alpha = hideStock ? 0.0 : 1.0;
     if (isCC && !p_ccEnabled) return;
 
     UIView *parent = self.superview;
     if (parent) {
-        UIView *container = parent;
-        UIView *v = parent;
-        while (v && ![v isKindOfClass:[UIWindow class]]) {
-            NSString *cn = NSStringFromClass([v class]);
-            if ([cn isEqualToString:@"_UIStatusBar"] || [cn isEqualToString:@"UIStatusBar"]) {
-                container = v;
-                break;
-            }
-            v = v.superview;
-        }
-
-        CompactStatusView *custom = (CompactStatusView *)[container viewWithTag:998811];
-        if (!custom) {
-            custom = (CompactStatusView *)[parent viewWithTag:998811];
-        }
+        CompactStatusView *custom = (CompactStatusView *)[parent viewWithTag:998811];
         if (!custom) {
             custom = [[CompactStatusView alloc] initWithFrame:CGRectMake(0, 0, 22.0, 22.0)];
             custom.tag = 998811;
-            [container addSubview:custom];
-        } else if (custom.superview != container) {
-            [custom removeFromSuperview];
-            [container addSubview:custom];
+            [parent addSubview:custom];
         }
-
+        CSBRegisterStatusView(custom);
         custom.isControlCenter = isCC;
-        if (isCC) {
-            g_activeCCStatusView = custom;
-        } else {
-            g_activeStatusView = custom;
-        }
-
-        updateCustomViewPosition(custom, self, container, isCC);
-        [container bringSubviewToFront:custom];
+        if (isCC) g_activeCCStatusView = custom; else g_activeStatusView = custom;
+        updateCustomViewPosition(custom, self, parent, isCC);
+        [parent bringSubviewToFront:custom];
         [custom applyPreferences];
-
-        container.userInteractionEnabled = YES;
-        container.clipsToBounds = NO;
-        UIView *p = container.superview;
-        while (p) {
-            p.userInteractionEnabled = YES;
-            p.clipsToBounds = NO;
-            if ([p isKindOfClass:[UIWindow class]]) {
-                p.clipsToBounds = NO;
-                break;
-            }
-            p = p.superview;
-        }
     }
 }
 
 static void (*orig_battery_layoutSubviews)(UIView *, SEL) = NULL;
 static void hooked_battery_layoutSubviews(UIView *self, SEL _cmd) {
-    if (orig_battery_layoutSubviews) {
-        orig_battery_layoutSubviews(self, _cmd);
+    if (orig_battery_layoutSubviews) orig_battery_layoutSubviews(self, _cmd);
+    UIView *hostBar = CSBFindHostStatusBar(self);
+    if (hostBar) {
+        if (p_enabled) {
+            BOOL isCC = isControlCenterView(self);
+            BOOL hideStock = isCC ? p_ccHideStockBattery : p_hideStockBattery;
+            if (hideStock) {
+                self.hidden = YES;
+                self.alpha = 0.0;
+                objc_setAssociatedObject(self, kCSBMineHidden, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+        }
+        return;
     }
     if (p_enabled) {
         BOOL isCC = isControlCenterView(self);
         BOOL hideStock = isCC ? p_ccHideStockBattery : p_hideStockBattery;
-        if (hideStock) {
-            self.hidden = YES;
-            self.alpha = 0.0;
-        } else {
-            self.hidden = NO;
-            self.alpha = 1.0;
-        }
-
-        if (isCC && !p_ccEnabled) {
-            UIView *parent = self.superview;
-            if (parent) {
-                CompactStatusView *custom = (CompactStatusView *)[parent viewWithTag:998811];
-                if (custom) {
-                    custom.hidden = YES;
-                    custom.alpha = 0.0;
-                }
-            }
-            return;
-        }
-
+        self.hidden = hideStock;
+        self.alpha = hideStock ? 0.0 : 1.0;
         UIView *parent = self.superview;
-        if (parent) {
-            UIView *container = parent;
-            UIView *v = parent;
-            while (v && ![v isKindOfClass:[UIWindow class]]) {
-                NSString *cn = NSStringFromClass([v class]);
-                if ([cn isEqualToString:@"_UIStatusBar"] || [cn isEqualToString:@"UIStatusBar"]) {
-                    container = v;
-                    break;
-                }
-                v = v.superview;
-            }
-
-            CompactStatusView *custom = (CompactStatusView *)[container viewWithTag:998811];
-            if (!custom) {
-                custom = (CompactStatusView *)[parent viewWithTag:998811];
-            }
-            if (custom) {
-                custom.isControlCenter = isCC;
-                if (isCC) {
-                    g_activeCCStatusView = custom;
-                } else {
-                    g_activeStatusView = custom;
-                }
-
-                updateCustomViewPosition(custom, self, container, isCC);
-            }
+        CompactStatusView *custom = parent ? (CompactStatusView *)[parent viewWithTag:998811] : nil;
+        if (custom) {
+            custom.hidden = (isCC && !p_ccEnabled);
+            custom.isControlCenter = isCC;
+            updateCustomViewPosition(custom, self, parent, isCC);
         }
     }
 }
 
-static void (*orig_wifi_didMoveToWindow)(UIView *, SEL) = NULL;
-static void hooked_wifi_didMoveToWindow(UIView *self, SEL _cmd) {
-    if (orig_wifi_didMoveToWindow) orig_wifi_didMoveToWindow(self, _cmd);
-    if (p_enabled && p_hideStockWifi) {
+static inline void CSBApplySimpleHide(UIView *self, BOOL shouldHide) {
+    if (shouldHide) {
         self.hidden = YES;
         self.alpha = 0.0;
+        objc_setAssociatedObject(self, kCSBMineHidden, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if (objc_getAssociatedObject(self, kCSBMineHidden)) {
+        self.hidden = NO;
+        self.alpha = 1.0;
+        objc_setAssociatedObject(self, kCSBMineHidden, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 }
 
-static void (*orig_wifi_layoutSubviews)(UIView *, SEL) = NULL;
-static void hooked_wifi_layoutSubviews(UIView *self, SEL _cmd) {
-    if (orig_wifi_layoutSubviews) orig_wifi_layoutSubviews(self, _cmd);
-    if (p_enabled && p_hideStockWifi) {
-        self.hidden = YES;
-        self.alpha = 0.0;
-    }
+// Wi-Fi Hooks (STUI + _UI)
+static void (*orig_st_wifi_didMoveToWindow)(UIView *, SEL) = NULL;
+static void hooked_st_wifi_didMoveToWindow(UIView *self, SEL _cmd) {
+    if (orig_st_wifi_didMoveToWindow) orig_st_wifi_didMoveToWindow(self, _cmd);
+    CSBApplySimpleHide(self, p_enabled && p_hideStockWifi);
+}
+static void (*orig_st_wifi_layoutSubviews)(UIView *, SEL) = NULL;
+static void hooked_st_wifi_layoutSubviews(UIView *self, SEL _cmd) {
+    if (orig_st_wifi_layoutSubviews) orig_st_wifi_layoutSubviews(self, _cmd);
+    CSBApplySimpleHide(self, p_enabled && p_hideStockWifi);
+}
+static void (*orig_ui_wifi_didMoveToWindow)(UIView *, SEL) = NULL;
+static void hooked_ui_wifi_didMoveToWindow(UIView *self, SEL _cmd) {
+    if (orig_ui_wifi_didMoveToWindow) orig_ui_wifi_didMoveToWindow(self, _cmd);
+    CSBApplySimpleHide(self, p_enabled && p_hideStockWifi);
+}
+static void (*orig_ui_wifi_layoutSubviews)(UIView *, SEL) = NULL;
+static void hooked_ui_wifi_layoutSubviews(UIView *self, SEL _cmd) {
+    if (orig_ui_wifi_layoutSubviews) orig_ui_wifi_layoutSubviews(self, _cmd);
+    CSBApplySimpleHide(self, p_enabled && p_hideStockWifi);
 }
 
-static void (*orig_cell_didMoveToWindow)(UIView *, SEL) = NULL;
-static void hooked_cell_didMoveToWindow(UIView *self, SEL _cmd) {
-    if (orig_cell_didMoveToWindow) orig_cell_didMoveToWindow(self, _cmd);
-    if (p_enabled && p_hideStockCellular) {
-        self.hidden = YES;
-        self.alpha = 0.0;
-    }
+// Cellular Hooks (STUI + _UI)
+static void (*orig_st_cell_didMoveToWindow)(UIView *, SEL) = NULL;
+static void hooked_st_cell_didMoveToWindow(UIView *self, SEL _cmd) {
+    if (orig_st_cell_didMoveToWindow) orig_st_cell_didMoveToWindow(self, _cmd);
+    CSBApplySimpleHide(self, p_enabled && p_hideStockCellular);
+}
+static void (*orig_st_cell_layoutSubviews)(UIView *, SEL) = NULL;
+static void hooked_st_cell_layoutSubviews(UIView *self, SEL _cmd) {
+    if (orig_st_cell_layoutSubviews) orig_st_cell_layoutSubviews(self, _cmd);
+    CSBApplySimpleHide(self, p_enabled && p_hideStockCellular);
+}
+static void (*orig_ui_cell_didMoveToWindow)(UIView *, SEL) = NULL;
+static void hooked_ui_cell_didMoveToWindow(UIView *self, SEL _cmd) {
+    if (orig_ui_cell_didMoveToWindow) orig_ui_cell_didMoveToWindow(self, _cmd);
+    CSBApplySimpleHide(self, p_enabled && p_hideStockCellular);
+}
+static void (*orig_ui_cell_layoutSubviews)(UIView *, SEL) = NULL;
+static void hooked_ui_cell_layoutSubviews(UIView *self, SEL _cmd) {
+    if (orig_ui_cell_layoutSubviews) orig_ui_cell_layoutSubviews(self, _cmd);
+    CSBApplySimpleHide(self, p_enabled && p_hideStockCellular);
 }
 
-static void (*orig_cell_layoutSubviews)(UIView *, SEL) = NULL;
-static void hooked_cell_layoutSubviews(UIView *self, SEL _cmd) {
-    if (orig_cell_layoutSubviews) orig_cell_layoutSubviews(self, _cmd);
-    if (p_enabled && p_hideStockCellular) {
-        self.hidden = YES;
-        self.alpha = 0.0;
-    }
+// StringView Hooks (STUI + _UI)
+static void (*orig_st_setText)(id, SEL, NSString *) = NULL;
+static void hooked_st_setText(id self, SEL _cmd, NSString *text) {
+    if (orig_st_setText) orig_st_setText(self, _cmd, text);
+    CSBApplySimpleHide((UIView *)self, shouldHideStatusBarStringView((UIView *)self, text));
 }
-
-static void (*orig_setText)(id, SEL, NSString *) = NULL;
-static void hooked_setText(id self, SEL _cmd, NSString *text) {
-    if (shouldHideStatusBarStringView((UIView *)self, text)) {
-        ((UIView *)self).hidden = YES;
-        ((UIView *)self).alpha = 0.0;
-        return;
-    }
-    if (orig_setText) {
-        orig_setText(self, _cmd, text);
-    }
-}
-
-static void (*orig_string_layoutSubviews)(UIView *, SEL) = NULL;
-static void hooked_string_layoutSubviews(UIView *self, SEL _cmd) {
-    if (orig_string_layoutSubviews) orig_string_layoutSubviews(self, _cmd);
+static void (*orig_st_string_layoutSubviews)(UIView *, SEL) = NULL;
+static void hooked_st_string_layoutSubviews(UIView *self, SEL _cmd) {
+    if (orig_st_string_layoutSubviews) orig_st_string_layoutSubviews(self, _cmd);
     NSString *text = [self respondsToSelector:@selector(text)] ? [self performSelector:@selector(text)] : nil;
-    if (shouldHideStatusBarStringView(self, text)) {
-        self.hidden = YES;
-        self.alpha = 0.0;
-    }
+    CSBApplySimpleHide(self, shouldHideStatusBarStringView(self, text));
+}
+static void (*orig_ui_setText)(id, SEL, NSString *) = NULL;
+static void hooked_ui_setText(id self, SEL _cmd, NSString *text) {
+    if (orig_ui_setText) orig_ui_setText(self, _cmd, text);
+    CSBApplySimpleHide((UIView *)self, shouldHideStatusBarStringView((UIView *)self, text));
+}
+static void (*orig_ui_string_layoutSubviews)(UIView *, SEL) = NULL;
+static void hooked_ui_string_layoutSubviews(UIView *self, SEL _cmd) {
+    if (orig_ui_string_layoutSubviews) orig_ui_string_layoutSubviews(self, _cmd);
+    NSString *text = [self respondsToSelector:@selector(text)] ? [self performSelector:@selector(text)] : nil;
+    CSBApplySimpleHide(self, shouldHideStatusBarStringView(self, text));
 }
 
-static void (*orig_img_didMoveToWindow)(UIView *, SEL) = NULL;
-static void hooked_img_didMoveToWindow(UIView *self, SEL _cmd) {
-    if (orig_img_didMoveToWindow) orig_img_didMoveToWindow(self, _cmd);
+// ImageView Hooks (STUI + _UI)
+static void (*orig_st_img_didMoveToWindow)(UIView *, SEL) = NULL;
+static void hooked_st_img_didMoveToWindow(UIView *self, SEL _cmd) {
+    if (orig_st_img_didMoveToWindow) orig_st_img_didMoveToWindow(self, _cmd);
     checkAndApplyImageVisibility((UIImageView *)self);
 }
-
-static void (*orig_img_layoutSubviews)(UIView *, SEL) = NULL;
-static void hooked_img_layoutSubviews(UIView *self, SEL _cmd) {
-    if (orig_img_layoutSubviews) orig_img_layoutSubviews(self, _cmd);
+static void (*orig_st_img_layoutSubviews)(UIView *, SEL) = NULL;
+static void hooked_st_img_layoutSubviews(UIView *self, SEL _cmd) {
+    if (orig_st_img_layoutSubviews) orig_st_img_layoutSubviews(self, _cmd);
     checkAndApplyImageVisibility((UIImageView *)self);
 }
-
-static void (*orig_img_setImage)(id, SEL, UIImage *) = NULL;
-static void hooked_img_setImage(UIImageView *self, SEL _cmd, UIImage *image) {
-    if (orig_img_setImage) orig_img_setImage(self, _cmd, image);
+static void (*orig_st_img_setImage)(id, SEL, UIImage *) = NULL;
+static void hooked_st_img_setImage(UIImageView *self, SEL _cmd, UIImage *image) {
+    if (orig_st_img_setImage) orig_st_img_setImage(self, _cmd, image);
+    checkAndApplyImageVisibility(self);
+}
+static void (*orig_ui_img_didMoveToWindow)(UIView *, SEL) = NULL;
+static void hooked_ui_img_didMoveToWindow(UIView *self, SEL _cmd) {
+    if (orig_ui_img_didMoveToWindow) orig_ui_img_didMoveToWindow(self, _cmd);
+    checkAndApplyImageVisibility((UIImageView *)self);
+}
+static void (*orig_ui_img_layoutSubviews)(UIView *, SEL) = NULL;
+static void hooked_ui_img_layoutSubviews(UIView *self, SEL _cmd) {
+    if (orig_ui_img_layoutSubviews) orig_ui_img_layoutSubviews(self, _cmd);
+    checkAndApplyImageVisibility((UIImageView *)self);
+}
+static void (*orig_ui_img_setImage)(id, SEL, UIImage *) = NULL;
+static void hooked_ui_img_setImage(UIImageView *self, SEL _cmd, UIImage *image) {
+    if (orig_ui_img_setImage) orig_ui_img_setImage(self, _cmd, image);
     checkAndApplyImageVisibility(self);
 }
 
-static void (*orig_uistatusbar_layoutSubviews)(UIView *, SEL) = NULL;
-static void hooked_uistatusbar_layoutSubviews(UIView *self, SEL _cmd) {
-    if (orig_uistatusbar_layoutSubviews) {
-        orig_uistatusbar_layoutSubviews(self, _cmd);
-    }
-    updateLiveDataFromStatusBar(self, nil);
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (g_activeStatusView) [g_activeStatusView updateStats];
-        if (g_activeCCStatusView) [g_activeCCStatusView updateStats];
-    });
+// StatusBar Host Hooks (STUIStatusBar + _UIStatusBar)
+static void (*orig_stbar_layoutSubviews)(UIView *, SEL) = NULL;
+static void hooked_stbar_layoutSubviews(UIView *self, SEL _cmd) {
+    if (orig_stbar_layoutSubviews) orig_stbar_layoutSubviews(self, _cmd);
+    CSBLayoutHostStatusBar(self);
 }
 
-static void (*orig_uistatusbar_updateWithData)(UIView *, SEL, id) = NULL;
-static void hooked_uistatusbar_updateWithData(UIView *self, SEL _cmd, id data) {
-    if (orig_uistatusbar_updateWithData) {
-        orig_uistatusbar_updateWithData(self, _cmd, data);
-    }
+static void (*orig_stbar_setForegroundColor)(UIView *, SEL, UIColor *) = NULL;
+static void hooked_stbar_setForegroundColor(UIView *self, SEL _cmd, UIColor *color) {
+    if (orig_stbar_setForegroundColor) orig_stbar_setForegroundColor(self, _cmd, color);
+    @try {
+        CompactStatusView *custom = objc_getAssociatedObject(self, kCSBViewKey);
+        if (custom && color) {
+            custom.adaptiveTintColor = color;
+            [custom updateStats];
+        }
+    } @catch (__unused id e) {}
+}
+
+static void (*orig_uibar_layoutSubviews)(UIView *, SEL) = NULL;
+static void hooked_uibar_layoutSubviews(UIView *self, SEL _cmd) {
+    if (orig_uibar_layoutSubviews) orig_uibar_layoutSubviews(self, _cmd);
+    CSBLayoutHostStatusBar(self);
+}
+
+static void (*orig_uibar_setForegroundColor)(UIView *, SEL, UIColor *) = NULL;
+static void hooked_uibar_setForegroundColor(UIView *self, SEL _cmd, UIColor *color) {
+    if (orig_uibar_setForegroundColor) orig_uibar_setForegroundColor(self, _cmd, color);
+    @try {
+        CompactStatusView *custom = objc_getAssociatedObject(self, kCSBViewKey);
+        if (custom && color) {
+            custom.adaptiveTintColor = color;
+            [custom updateStats];
+        }
+    } @catch (__unused id e) {}
+}
+
+static void (*orig_uibar_updateWithData)(UIView *, SEL, id) = NULL;
+static void hooked_uibar_updateWithData(UIView *self, SEL _cmd, id data) {
+    if (orig_uibar_updateWithData) orig_uibar_updateWithData(self, _cmd, data);
     updateLiveDataFromStatusBar(self, data);
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (g_activeStatusView) [g_activeStatusView updateStats];
-        if (g_activeCCStatusView) [g_activeCCStatusView updateStats];
+        CompactStatusView *custom = objc_getAssociatedObject(self, kCSBViewKey);
+        if (custom) [custom updateStats];
     });
 }
 
 static void handleSystemStateChangeNotification(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (g_activeStatusView) {
-            updateLiveDataFromStatusBar(g_activeStatusView.superview, nil);
-            [g_activeStatusView updateStats];
-        }
-        if (g_activeCCStatusView) {
-            updateLiveDataFromStatusBar(g_activeCCStatusView.superview, nil);
-            [g_activeCCStatusView updateStats];
-        }
+        CSBForEachStatusView(^(CompactStatusView *v) {
+            updateLiveDataFromStatusBar(v.superview, nil);
+            [v updateStats];
+        });
+    });
+}
+
+static void CSBRelayoutAllHostBars(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        CSBForEachStatusView(^(CompactStatusView *v) {
+            UIView *hostBar = CSBFindHostStatusBar(v);
+            if (hostBar) {
+                [hostBar setNeedsLayout];
+                [hostBar layoutIfNeeded];
+            }
+            [v applyPreferences];
+            [v updateStats];
+        });
     });
 }
 
@@ -3416,95 +3980,117 @@ static void handleRespringNotification(CFNotificationCenterRef center, void *obs
 static void handleReloadNotification(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
     loadPrefs();
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (g_activeStatusView) {
-            g_activeStatusView.showRAM = p_showRAM;
-            [g_activeStatusView rebuildCellularDots];
-            [g_activeStatusView applyPreferences];
-            [g_activeStatusView updateStats];
-            if (!p_dragModeEnabled && g_activeStatusView.anchorCenter.x > 0) {
-                CGFloat totalW = g_activeStatusView.pillContainerView.frame.size.width;
-                if (totalW < 22.0) totalW = 22.0;
-                g_activeStatusView.center = CGPointMake(g_activeStatusView.anchorCenter.x + p_offsetX + (totalW - 22.0) / 2.0, g_activeStatusView.anchorCenter.y + p_offsetY);
+        CSBForEachStatusView(^(CompactStatusView *v) {
+            v.showRAM = p_showRAM;
+            [v rebuildCellularDots];
+            [v applyPreferences];
+            UIView *hostBar = CSBFindHostStatusBar(v);
+            if (hostBar) {
+                CSBLayoutHostStatusBar(hostBar);
+            } else {
+                [v updateStats];
             }
-        }
-        if (g_activeCCStatusView) {
-            g_activeCCStatusView.showRAM = p_showRAM;
-            [g_activeCCStatusView rebuildCellularDots];
-            [g_activeCCStatusView applyPreferences];
-            [g_activeCCStatusView updateStats];
-            if (!p_dragModeEnabled && g_activeCCStatusView.anchorCenter.x > 0) {
-                CGFloat totalW = g_activeCCStatusView.pillContainerView.frame.size.width;
-                if (totalW < 22.0) totalW = 22.0;
-                CGFloat offX = getEffectiveOffsetX(YES);
-                CGFloat offY = getEffectiveOffsetY(YES);
-                g_activeCCStatusView.center = CGPointMake(g_activeCCStatusView.anchorCenter.x + offX + (totalW - 22.0) / 2.0, g_activeCCStatusView.anchorCenter.y + offY);
-            }
-        }
+        });
     });
 }
 
-// MARK: - Hit-Testing Hooks for Status Bar and Window (Drag-and-Drop)
-static UIView *(*orig_uistatusbar_hitTest)(UIView *, SEL, CGPoint, UIEvent *) = NULL;
-static UIView *hooked_uistatusbar_hitTest(UIView *self, SEL _cmd, CGPoint point, UIEvent *event) {
-    if (p_enabled) {
-        UIView *custom = [self viewWithTag:998811];
-        if (custom && !custom.hidden && custom.alpha > 0.05 && custom.userInteractionEnabled) {
-            CGPoint ptInCustom = [self convertPoint:point toView:custom];
-            if ([custom pointInside:ptInCustom withEvent:event]) {
-                return custom;
-            }
-        }
-    }
-    if (orig_uistatusbar_hitTest) {
-        return orig_uistatusbar_hitTest(self, _cmd, point, event);
+// MARK: - Hit-Testing Hooks for Status Bar and Window (STUIStatusBar + _UIStatusBar + Windows)
+static CompactStatusView *CSBFindTouchedCustomView(UIView *container, CGPoint point, UIEvent *event) {
+    if (!p_enabled || !container) return nil;
+    UIView *custom = [container viewWithTag:998811];
+    if (!custom || ![custom isKindOfClass:[CompactStatusView class]]) return nil;
+    UIWindow *targetWin = [container isKindOfClass:[UIWindow class]] ? (UIWindow *)container : container.window;
+    if (!targetWin || custom.window != targetWin) return nil;
+    if (custom.hidden || custom.alpha <= 0.05 || !custom.userInteractionEnabled) return nil;
+    CGPoint ptInCustom = [container convertPoint:point toView:custom];
+    if ([custom pointInside:ptInCustom withEvent:event]) {
+        return (CompactStatusView *)custom;
     }
     return nil;
 }
 
-static UIView *(*orig_statusbarwindow_hitTest)(UIWindow *, SEL, CGPoint, UIEvent *) = NULL;
-static UIView *hooked_statusbarwindow_hitTest(UIWindow *self, SEL _cmd, CGPoint point, UIEvent *event) {
-    if (p_enabled) {
-        UIView *custom = [self viewWithTag:998811];
-        if (!custom) {
-            for (UIView *sub in self.subviews) {
-                custom = [sub viewWithTag:998811];
-                if (custom) break;
-            }
-        }
-        if (custom && !custom.hidden && custom.alpha > 0.05 && custom.userInteractionEnabled) {
-            CGPoint ptInCustom = [self convertPoint:point toView:custom];
-            if ([custom pointInside:ptInCustom withEvent:event]) {
-                return custom;
-            }
-        }
-    }
-    if (orig_statusbarwindow_hitTest) {
-        return orig_statusbarwindow_hitTest(self, _cmd, point, event);
-    }
-    return nil;
+static UIView *(*orig_stbar_hitTest)(UIView *, SEL, CGPoint, UIEvent *) = NULL;
+static UIView *hooked_stbar_hitTest(UIView *self, SEL _cmd, CGPoint point, UIEvent *event) {
+    @try {
+        CompactStatusView *custom = CSBFindTouchedCustomView(self, point, event);
+        if (custom) return custom;
+    } @catch (__unused id e) {}
+    return orig_stbar_hitTest ? orig_stbar_hitTest(self, _cmd, point, event) : nil;
 }
 
-static BOOL (*orig_statusbarwindow_pointInside)(UIWindow *, SEL, CGPoint, UIEvent *) = NULL;
-static BOOL hooked_statusbarwindow_pointInside(UIWindow *self, SEL _cmd, CGPoint point, UIEvent *event) {
-    if (p_enabled && p_dragModeEnabled) {
-        UIView *custom = [self viewWithTag:998811];
-        if (!custom) {
-            for (UIView *sub in self.subviews) {
-                custom = [sub viewWithTag:998811];
-                if (custom) break;
-            }
-        }
-        if (custom && !custom.hidden && custom.alpha > 0.05 && custom.userInteractionEnabled) {
-            CGPoint ptInCustom = [self convertPoint:point toView:custom];
-            if ([custom pointInside:ptInCustom withEvent:event]) {
-                return YES;
-            }
-        }
+static UIView *(*orig_uibar_hitTest)(UIView *, SEL, CGPoint, UIEvent *) = NULL;
+static UIView *hooked_uibar_hitTest(UIView *self, SEL _cmd, CGPoint point, UIEvent *event) {
+    @try {
+        CompactStatusView *custom = CSBFindTouchedCustomView(self, point, event);
+        if (custom) return custom;
+    } @catch (__unused id e) {}
+    return orig_uibar_hitTest ? orig_uibar_hitTest(self, _cmd, point, event) : nil;
+}
+
+static UIView *(*orig_modernbar_hitTest)(UIView *, SEL, CGPoint, UIEvent *) = NULL;
+static UIView *hooked_modernbar_hitTest(UIView *self, SEL _cmd, CGPoint point, UIEvent *event) {
+    @try {
+        CompactStatusView *custom = CSBFindTouchedCustomView(self, point, event);
+        if (custom) return custom;
+    } @catch (__unused id e) {}
+    return orig_modernbar_hitTest ? orig_modernbar_hitTest(self, _cmd, point, event) : nil;
+}
+
+static UIView *(*orig_stwin_hitTest)(UIWindow *, SEL, CGPoint, UIEvent *) = NULL;
+static UIView *hooked_stwin_hitTest(UIWindow *self, SEL _cmd, CGPoint point, UIEvent *event) {
+    @try {
+        CompactStatusView *custom = CSBFindTouchedCustomView(self, point, event);
+        if (custom) return custom;
+    } @catch (__unused id e) {}
+    return orig_stwin_hitTest ? orig_stwin_hitTest(self, _cmd, point, event) : nil;
+}
+
+static BOOL (*orig_stwin_pointInside)(UIWindow *, SEL, CGPoint, UIEvent *) = NULL;
+static BOOL hooked_stwin_pointInside(UIWindow *self, SEL _cmd, CGPoint point, UIEvent *event) {
+    if (p_dragModeEnabled) {
+        @try {
+            if (CSBFindTouchedCustomView(self, point, event)) return YES;
+        } @catch (__unused id e) {}
     }
-    if (orig_statusbarwindow_pointInside) {
-        return orig_statusbarwindow_pointInside(self, _cmd, point, event);
+    return orig_stwin_pointInside ? orig_stwin_pointInside(self, _cmd, point, event) : NO;
+}
+
+static UIView *(*orig_uiwin_hitTest)(UIWindow *, SEL, CGPoint, UIEvent *) = NULL;
+static UIView *hooked_uiwin_hitTest(UIWindow *self, SEL _cmd, CGPoint point, UIEvent *event) {
+    @try {
+        CompactStatusView *custom = CSBFindTouchedCustomView(self, point, event);
+        if (custom) return custom;
+    } @catch (__unused id e) {}
+    return orig_uiwin_hitTest ? orig_uiwin_hitTest(self, _cmd, point, event) : nil;
+}
+
+static BOOL (*orig_uiwin_pointInside)(UIWindow *, SEL, CGPoint, UIEvent *) = NULL;
+static BOOL hooked_uiwin_pointInside(UIWindow *self, SEL _cmd, CGPoint point, UIEvent *event) {
+    if (p_dragModeEnabled) {
+        @try {
+            if (CSBFindTouchedCustomView(self, point, event)) return YES;
+        } @catch (__unused id e) {}
     }
-    return NO;
+    return orig_uiwin_pointInside ? orig_uiwin_pointInside(self, _cmd, point, event) : NO;
+}
+
+static UIView *(*orig_subwin_hitTest)(UIWindow *, SEL, CGPoint, UIEvent *) = NULL;
+static UIView *hooked_subwin_hitTest(UIWindow *self, SEL _cmd, CGPoint point, UIEvent *event) {
+    @try {
+        CompactStatusView *custom = CSBFindTouchedCustomView(self, point, event);
+        if (custom) return custom;
+    } @catch (__unused id e) {}
+    return orig_subwin_hitTest ? orig_subwin_hitTest(self, _cmd, point, event) : nil;
+}
+
+static BOOL (*orig_subwin_pointInside)(UIWindow *, SEL, CGPoint, UIEvent *) = NULL;
+static BOOL hooked_subwin_pointInside(UIWindow *self, SEL _cmd, CGPoint point, UIEvent *event) {
+    if (p_dragModeEnabled) {
+        @try {
+            if (CSBFindTouchedCustomView(self, point, event)) return YES;
+        } @catch (__unused id e) {}
+    }
+    return orig_subwin_pointInside ? orig_subwin_pointInside(self, _cmd, point, event) : NO;
 }
 
 // MARK: - Constructor
@@ -3528,7 +4114,11 @@ __attribute__((constructor)) static void initCompactStatusBarTweak(void) {
         return;
     }
 
+    // Ensure SystemStatusUI (iOS 17 / iOS 18 / iPadOS 18 STUIStatusBar) is loaded before hooking
+    dlopen("/System/Library/PrivateFrameworks/SystemStatusUI.framework/SystemStatusUI", RTLD_LAZY | RTLD_GLOBAL);
+
     loadPrefs();
+    registerIOKitPowerNotification();
 
     CFNotificationCenterAddObserver(
         CFNotificationCenterGetDarwinNotifyCenter(),
@@ -3548,7 +4138,6 @@ __attribute__((constructor)) static void initCompactStatusBarTweak(void) {
         CFNotificationSuspensionBehaviorCoalesce
     );
 
-    // Đăng ký Darwin notifications cho mọi thay đổi sóng, mạng, máy bay, SIM
     NSArray *darwinStateNotifs = @[
         @"com.apple.radios.airplaneModeChanged",
         @"com.apple.radios.airplane-mode.changed",
@@ -3571,19 +4160,31 @@ __attribute__((constructor)) static void initCompactStatusBarTweak(void) {
         );
     }
 
-    // Đăng ký theo dõi Pin hệ thống với 0 độ trễ (UIDevice battery notifications)
-    [UIDevice currentDevice].batteryMonitoringEnabled = YES;
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
-    [nc addObserverForName:UIDeviceBatteryLevelDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *note) {
-        if (g_activeStatusView) [g_activeStatusView updateStats];
-        if (g_activeCCStatusView) [g_activeCCStatusView updateStats];
-    }];
-    [nc addObserverForName:UIDeviceBatteryStateDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *note) {
-        if (g_activeStatusView) [g_activeStatusView updateStats];
-        if (g_activeCCStatusView) [g_activeCCStatusView updateStats];
-    }];
+    // UIDevice.batteryMonitoringEnabled in SpringBoard can re-enter SBBacklightController on iOS 17/18; use IOKit in SpringBoard
+    if (![bundleID isEqualToString:@"com.apple.springboard"]) {
+        [UIDevice currentDevice].batteryMonitoringEnabled = YES;
+        [nc addObserverForName:UIDeviceBatteryLevelDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *note) {
+            CSBForEachStatusView(^(CompactStatusView *v) { [v updateStats]; });
+        }];
+        [nc addObserverForName:UIDeviceBatteryStateDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *note) {
+            CSBForEachStatusView(^(CompactStatusView *v) { [v updateStats]; });
+        }];
+    }
 
-    // Đăng ký SpringBoard NSNotificationCenter cho cập nhật trực tiếp tức thì 0 độ trễ
+    // Orientation / Rotation notifications for iPad Portrait <-> Landscape seamless adaptation
+    [nc addObserverForName:UIApplicationDidChangeStatusBarOrientationNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *note) {
+        CSBRelayoutAllHostBars();
+    }];
+    [nc addObserverForName:UIDeviceOrientationDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *note) {
+        CSBRelayoutAllHostBars();
+    }];
+    if (@available(iOS 13.0, *)) {
+        [nc addObserverForName:UISceneDidActivateNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *note) {
+            CSBRelayoutAllHostBars();
+        }];
+    }
+
     NSArray *sbNotifs = @[
         @"SBWiFiManagerLinkDidChangeNotification",
         @"SBWiFiManagerPowerStateDidChangeNotification",
@@ -3607,55 +4208,97 @@ __attribute__((constructor)) static void initCompactStatusBarTweak(void) {
         SafeSwizzle(bClass, @selector(layoutSubviews), (IMP)hooked_battery_layoutSubviews, (IMP *)&orig_battery_layoutSubviews);
     }
 
-    // 2. Hook Stock Wi-Fi View
-    Class wifiClass = objc_getClass("_UIStatusBarWifiSignalView");
-    if (wifiClass) {
-        SafeSwizzle(wifiClass, @selector(didMoveToWindow), (IMP)hooked_wifi_didMoveToWindow, (IMP *)&orig_wifi_didMoveToWindow);
-        SafeSwizzle(wifiClass, @selector(layoutSubviews), (IMP)hooked_wifi_layoutSubviews, (IMP *)&orig_wifi_layoutSubviews);
+    // 2. Hook Wi-Fi Views (STUIStatusBar + _UIStatusBar)
+    Class stWifiClass = objc_getClass("STUIStatusBarWifiSignalView");
+    if (stWifiClass) {
+        SafeSwizzle(stWifiClass, @selector(didMoveToWindow), (IMP)hooked_st_wifi_didMoveToWindow, (IMP *)&orig_st_wifi_didMoveToWindow);
+        SafeSwizzle(stWifiClass, @selector(layoutSubviews), (IMP)hooked_st_wifi_layoutSubviews, (IMP *)&orig_st_wifi_layoutSubviews);
+    }
+    Class uiWifiClass = objc_getClass("_UIStatusBarWifiSignalView");
+    if (uiWifiClass) {
+        SafeSwizzle(uiWifiClass, @selector(didMoveToWindow), (IMP)hooked_ui_wifi_didMoveToWindow, (IMP *)&orig_ui_wifi_didMoveToWindow);
+        SafeSwizzle(uiWifiClass, @selector(layoutSubviews), (IMP)hooked_ui_wifi_layoutSubviews, (IMP *)&orig_ui_wifi_layoutSubviews);
     }
 
-    // 3. Hook Stock Cellular View
-    Class cellClass = objc_getClass("_UIStatusBarCellularSignalView");
-    if (cellClass) {
-        SafeSwizzle(cellClass, @selector(didMoveToWindow), (IMP)hooked_cell_didMoveToWindow, (IMP *)&orig_cell_didMoveToWindow);
-        SafeSwizzle(cellClass, @selector(layoutSubviews), (IMP)hooked_cell_layoutSubviews, (IMP *)&orig_cell_layoutSubviews);
+    // 3. Hook Cellular Views (STUIStatusBar + _UIStatusBar)
+    Class stCellClass = objc_getClass("STUIStatusBarCellularSignalView");
+    if (stCellClass) {
+        SafeSwizzle(stCellClass, @selector(didMoveToWindow), (IMP)hooked_st_cell_didMoveToWindow, (IMP *)&orig_st_cell_didMoveToWindow);
+        SafeSwizzle(stCellClass, @selector(layoutSubviews), (IMP)hooked_st_cell_layoutSubviews, (IMP *)&orig_st_cell_layoutSubviews);
+    }
+    Class uiCellClass = objc_getClass("_UIStatusBarCellularSignalView");
+    if (uiCellClass) {
+        SafeSwizzle(uiCellClass, @selector(didMoveToWindow), (IMP)hooked_ui_cell_didMoveToWindow, (IMP *)&orig_ui_cell_didMoveToWindow);
+        SafeSwizzle(uiCellClass, @selector(layoutSubviews), (IMP)hooked_ui_cell_layoutSubviews, (IMP *)&orig_ui_cell_layoutSubviews);
     }
 
-    // 4. Hook String View (% text, Time/Clock, Carrier)
-    Class stringViewClass = objc_getClass("_UIStatusBarStringView");
-    if (stringViewClass) {
-        SafeSwizzle(stringViewClass, @selector(setText:), (IMP)hooked_setText, (IMP *)&orig_setText);
-        SafeSwizzle(stringViewClass, @selector(layoutSubviews), (IMP)hooked_string_layoutSubviews, (IMP *)&orig_string_layoutSubviews);
+    // 4. Hook String Views (STUIStatusBar + _UIStatusBar)
+    Class stStringClass = objc_getClass("STUIStatusBarStringView");
+    if (stStringClass) {
+        SafeSwizzle(stStringClass, @selector(setText:), (IMP)hooked_st_setText, (IMP *)&orig_st_setText);
+        SafeSwizzle(stStringClass, @selector(layoutSubviews), (IMP)hooked_st_string_layoutSubviews, (IMP *)&orig_st_string_layoutSubviews);
+    }
+    Class uiStringClass = objc_getClass("_UIStatusBarStringView");
+    if (uiStringClass) {
+        SafeSwizzle(uiStringClass, @selector(setText:), (IMP)hooked_ui_setText, (IMP *)&orig_ui_setText);
+        SafeSwizzle(uiStringClass, @selector(layoutSubviews), (IMP)hooked_ui_string_layoutSubviews, (IMP *)&orig_ui_string_layoutSubviews);
     }
 
-    // 5. Hook Image View (Indicators: Location, VPN, Focus/DND, Alarm, Bluetooth, Airplane)
-    Class imgViewClass = objc_getClass("_UIStatusBarImageView");
-    if (imgViewClass) {
-        SafeSwizzle(imgViewClass, @selector(didMoveToWindow), (IMP)hooked_img_didMoveToWindow, (IMP *)&orig_img_didMoveToWindow);
-        SafeSwizzle(imgViewClass, @selector(layoutSubviews), (IMP)hooked_img_layoutSubviews, (IMP *)&orig_img_layoutSubviews);
-        SafeSwizzle(imgViewClass, @selector(setImage:), (IMP)hooked_img_setImage, (IMP *)&orig_img_setImage);
+    // 5. Hook Image Views (STUIStatusBar + _UIStatusBar)
+    Class stImgClass = objc_getClass("STUIStatusBarImageView");
+    if (stImgClass) {
+        SafeSwizzle(stImgClass, @selector(didMoveToWindow), (IMP)hooked_st_img_didMoveToWindow, (IMP *)&orig_st_img_didMoveToWindow);
+        SafeSwizzle(stImgClass, @selector(layoutSubviews), (IMP)hooked_st_img_layoutSubviews, (IMP *)&orig_st_img_layoutSubviews);
+        SafeSwizzle(stImgClass, @selector(setImage:), (IMP)hooked_st_img_setImage, (IMP *)&orig_st_img_setImage);
+    }
+    Class uiImgClass = objc_getClass("_UIStatusBarImageView");
+    if (uiImgClass) {
+        SafeSwizzle(uiImgClass, @selector(didMoveToWindow), (IMP)hooked_ui_img_didMoveToWindow, (IMP *)&orig_ui_img_didMoveToWindow);
+        SafeSwizzle(uiImgClass, @selector(layoutSubviews), (IMP)hooked_ui_img_layoutSubviews, (IMP *)&orig_ui_img_layoutSubviews);
+        SafeSwizzle(uiImgClass, @selector(setImage:), (IMP)hooked_ui_img_setImage, (IMP *)&orig_ui_img_setImage);
     }
 
-    // 6. Hook Status Bar & Status Bar Window for touch hit-testing and real-time live data sync
-    Class sbViewClass = objc_getClass("_UIStatusBar");
-    if (sbViewClass) {
-        SafeSwizzle(sbViewClass, @selector(hitTest:withEvent:), (IMP)hooked_uistatusbar_hitTest, (IMP *)&orig_uistatusbar_hitTest);
-        SafeSwizzle(sbViewClass, @selector(layoutSubviews), (IMP)hooked_uistatusbar_layoutSubviews, (IMP *)&orig_uistatusbar_layoutSubviews);
-        if (class_getInstanceMethod(sbViewClass, @selector(updateWithData:))) {
-            SafeSwizzle(sbViewClass, @selector(updateWithData:), (IMP)hooked_uistatusbar_updateWithData, (IMP *)&orig_uistatusbar_updateWithData);
+    // 6. Hook Modern STUIStatusBar (iOS 17 / iOS 18 / iPadOS 18) & Legacy _UIStatusBar (iOS 15-16)
+    Class stBarClass = objc_getClass("STUIStatusBar");
+    if (stBarClass) {
+        SafeSwizzle(stBarClass, @selector(hitTest:withEvent:), (IMP)hooked_stbar_hitTest, (IMP *)&orig_stbar_hitTest);
+        SafeSwizzle(stBarClass, @selector(layoutSubviews), (IMP)hooked_stbar_layoutSubviews, (IMP *)&orig_stbar_layoutSubviews);
+        if (class_getInstanceMethod(stBarClass, sel_registerName("setForegroundColor:"))) {
+            SafeSwizzle(stBarClass, sel_registerName("setForegroundColor:"), (IMP)hooked_stbar_setForegroundColor, (IMP *)&orig_stbar_setForegroundColor);
         }
     }
 
-    Class winClass = objc_getClass("UIStatusBarWindow");
-    if (winClass) {
-        SafeSwizzle(winClass, @selector(hitTest:withEvent:), (IMP)hooked_statusbarwindow_hitTest, (IMP *)&orig_statusbarwindow_hitTest);
-        SafeSwizzle(winClass, @selector(pointInside:withEvent:), (IMP)hooked_statusbarwindow_pointInside, (IMP *)&orig_statusbarwindow_pointInside);
-    }
-    Class subWinClass = objc_getClass("_UIStatusBarWindow");
-    if (subWinClass && !winClass) {
-        SafeSwizzle(subWinClass, @selector(hitTest:withEvent:), (IMP)hooked_statusbarwindow_hitTest, (IMP *)&orig_statusbarwindow_hitTest);
-        SafeSwizzle(subWinClass, @selector(pointInside:withEvent:), (IMP)hooked_statusbarwindow_pointInside, (IMP *)&orig_statusbarwindow_pointInside);
+    Class uiBarClass = objc_getClass("_UIStatusBar");
+    if (uiBarClass) {
+        SafeSwizzle(uiBarClass, @selector(hitTest:withEvent:), (IMP)hooked_uibar_hitTest, (IMP *)&orig_uibar_hitTest);
+        SafeSwizzle(uiBarClass, @selector(layoutSubviews), (IMP)hooked_uibar_layoutSubviews, (IMP *)&orig_uibar_layoutSubviews);
+        if (class_getInstanceMethod(uiBarClass, sel_registerName("setForegroundColor:"))) {
+            SafeSwizzle(uiBarClass, sel_registerName("setForegroundColor:"), (IMP)hooked_uibar_setForegroundColor, (IMP *)&orig_uibar_setForegroundColor);
+        }
+        if (class_getInstanceMethod(uiBarClass, @selector(updateWithData:))) {
+            SafeSwizzle(uiBarClass, @selector(updateWithData:), (IMP)hooked_uibar_updateWithData, (IMP *)&orig_uibar_updateWithData);
+        }
     }
 
+    Class modernBarClass = objc_getClass("UIStatusBar_Modern");
+    if (modernBarClass) {
+        SafeSwizzle(modernBarClass, @selector(hitTest:withEvent:), (IMP)hooked_modernbar_hitTest, (IMP *)&orig_modernbar_hitTest);
+    }
+
+    Class stWinClass = objc_getClass("STUIStatusBarWindow");
+    if (stWinClass) {
+        SafeSwizzle(stWinClass, @selector(hitTest:withEvent:), (IMP)hooked_stwin_hitTest, (IMP *)&orig_stwin_hitTest);
+        SafeSwizzle(stWinClass, @selector(pointInside:withEvent:), (IMP)hooked_stwin_pointInside, (IMP *)&orig_stwin_pointInside);
+    }
+    Class uiWinClass = objc_getClass("UIStatusBarWindow");
+    if (uiWinClass) {
+        SafeSwizzle(uiWinClass, @selector(hitTest:withEvent:), (IMP)hooked_uiwin_hitTest, (IMP *)&orig_uiwin_hitTest);
+        SafeSwizzle(uiWinClass, @selector(pointInside:withEvent:), (IMP)hooked_uiwin_pointInside, (IMP *)&orig_uiwin_pointInside);
+    }
+    Class subWinClass = objc_getClass("_UIStatusBarWindow");
+    if (subWinClass) {
+        SafeSwizzle(subWinClass, @selector(hitTest:withEvent:), (IMP)hooked_subwin_hitTest, (IMP *)&orig_subwin_hitTest);
+        SafeSwizzle(subWinClass, @selector(pointInside:withEvent:), (IMP)hooked_subwin_pointInside, (IMP *)&orig_subwin_pointInside);
+    }
 }
 

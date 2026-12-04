@@ -42,6 +42,7 @@ chmod 0644 pkg_root/DEBIAN/control
 echo "[*] Step 4: Packaging with dpkg-deb..."
 dpkg-deb -Zgzip --root-owner-group -b pkg_root CompactStatusBar_rootless.deb
 
+cp CompactStatusBar.dylib ../CompactStatusBar.dylib
 cp CompactStatusBar_rootless.deb ../CompactStatusBar_rootless.deb
 rm -rf pkg_root CompactStatusBar.dylib
-echo "[+] Hoàn tất! File CompactStatusBar_rootless.deb đã được tạo thành công."
+echo "[+] Hoàn tất! File CompactStatusBar_rootless.deb và CompactStatusBar.dylib đã được tạo thành công."
