@@ -9,9 +9,10 @@
 
 ---
 
-## 📥 Tải về (Download)
+## 📥 Tải về & Thêm Kho nguồn (Repo)
 
-👉 [**Tải CompactStatusBar (.deb) mới nhất tại đây**](https://github.com/Hoangnguyennaaa/CompactStatusBar/releases)
+* 👉 [**Mở Kho nguồn Sileo / Zebra tại đây**](https://hoangnguyennaaa.github.io/repo) (`https://hoangnguyennaaa.github.io/repo`)
+* 👉 [**Tải file CompactStatusBar (.deb) thủ công**](https://github.com/Hoangnguyennaaa/CompactStatusBar/releases)
 
 * **Phiên bản:** `v1.5.0 (Rootless arm64 & Standalone .dylib)`
 * **Hệ điều hành:** iOS / iPadOS 15.0 – 18.6.2 (Tối ưu **iPad Gen 9** Dọc & Ngang).
@@ -59,6 +60,11 @@
 
 ## 📲 Hướng dẫn cài đặt
 
+### Cách 1: Thêm qua Kho nguồn Sileo / Zebra (Khuyên dùng)
+1. Thêm nguồn sau vào **Sileo** hoặc **Zebra**: `https://hoangnguyennaaa.github.io/repo` (hoặc mở trang [Hoangnguyen Repo](https://hoangnguyennaaa.github.io/repo)).
+2. Tìm và cài đặt **CompactStatusBar**, sau đó **Respring**.
+
+### Cách 2: Cài đặt thủ công bằng file `.deb`
 1. Tải file `CompactStatusBar_rootless.deb` từ mục [Releases](https://github.com/Hoangnguyennaaa/CompactStatusBar/releases).
 2. Mở file bằng **Sileo** (hoặc Zebra / Filza) và bấm **Cài đặt (Get / Install)**.
 3. **Respring** lại máy để kích hoạt tweak.
